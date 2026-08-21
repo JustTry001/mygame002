@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>🐾 Hand Math Game</title>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a1a;overflow:hidden;font-family:'Segoe UI',Tahoma,sans-serif;touch-action:none;user-select:none}
+#root{position:relative;width:100vw;height:100vh}
+#vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:none;z-index:0}
+#veil{position:absolute;inset:0;background:rgba(0,0,0,.38);display:none;z-index:1;pointer-events:none}
+#cvs{position:absolute;inset:0;width:100%;height:100%;z-index:2}
+#fsBtn{position:absolute;top:12px;right:12px;z-index:30;width:44px;height:44px;border-radius:50%;border:1.5px solid rgba(255,255,255,.3);background:rgba(255,255,255,.13);color:#fff;font-size:18px;cursor:pointer;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(6px);transition:background .18s}
+#fsBtn:hover{background:rgba(255,255,255,.26)}
+#loader{position:absolute;inset:0;background:#0a0a1a;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:50;gap:14px}
+.loaderIcon{font-size:76px;animation:pop 1.1s ease-in-out infinite}
+#loaderTxt{color:#fff;font-size:18px;opacity:.85}
+@keyframes pop{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-16px) scale(1.1)}}
+#mbar{position:absolute;bottom:0;left:0;width:100%;z-index:25;background:rgba(0,0,0,.72);backdrop-filter:blur(10px);border-top:1px solid rgba(255,255,255,.13);padding:7px 14px;display:flex;align-items:center;gap:10px}
+#mbar button{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.28);color:#fff;border-radius:20px;padding:5px 13px;cursor:pointer;font-size:12px;white-space:nowrap;transition:background .15s}
+#mbar button:hover{background:rgba(255,255,255,.24)}
+#mPlayBtn{width:32px;height:32px;border-radius:50%!important;padding:0!important;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0}
+#mName{flex:1;color:rgba(255,255,255,.55);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mVol{width:72px;accent-color:#a87fff;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="root">
+  <video id="vid" playsinline autoplay muted></video>
+  <div id="veil"></div>
+  <canvas id="cvs"></canvas>
+  <button id="fsBtn" title="เต็มจอ">⛶</button>
+  <div id="loader">
+    <div class="loaderIcon">🐾</div>
+    <p id="loaderTxt">กำลังโหลด CDN...</p>
+  </div>
+  <div id="mbar">
+    <button id="mPickBtn">🎵 เลือกเพลง</button>
+    <input id="mFileIn" type="file" accept="audio/*" style="display:none">
+    <div id="mName">ยังไม่ได้เลือกเพลง</div>
+    <button id="mPlayBtn">▶</button>
+    <input id="mVol" type="range" min="0" max="1" step=".05" value=".45">
+  </div>
+</div>
+
+<!-- โหลด MediaPipe จาก CDN -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<script>
+'use strict';
+
+// ════════════════════════════════════════════════════════════
+//  DOM
+// ════════════════════════════════════════════════════════════
+const cvs       = document.getElementById('cvs');
+const ctx       = cvs.getContext('2d');
+const vid       = document.getElementById('vid');
+const veil      = document.getElementById('veil');
+const loader    = document.getElementById('loader');
+const loaderTxt = document.getElementById('loaderTxt');
+
+let W = innerWidth, H = innerHeight;
+cvs.width = W; cvs.height = H;
+window.addEventListener('resize', () => {
+  W = innerWidth; H = innerHeight;
+  cvs.width = W; cvs.height = H;
+  buildDeco();
+});
+
+// ════════════════════════════════════════════════════════════
+//  FULLSCREEN
+// ════════════════════════════════════════════════════════════
+document.getElementById('fsBtn').onclick = () => {
+  document.fullscreenElement ? document.exitFullscreen()
+    : document.documentElement.requestFullscreen().catch(() => {});
+};
+document.addEventListener('dblclick', e => {
+  if (e.target.id !== 'fsBtn') {
+    document.fullscreenElement ? document.exitFullscreen()
+      : document.documentElement.requestFullscreen().catch(() => {});
+  }
+});
+
+// ════════════════════════════════════════════════════════════
+//  CONSTANTS
+// ════════════════════════════════════════════════════════════
+const TOTAL_Q  = 10;
+const Q_SECS   = 12;
+const FB_MS    = 1500;   // ms แสดง feedback ก่อนไปข้อถัดไป
+const CD_MS    = 400;    // cooldown กัน double-tap
+const HOVER_MS = 700;    // camera hold-to-select
+
+const PRESETS = [
+  { label:'1–9',   min:1,  max:9  },
+  { label:'1–20',  min:1,  max:20 },
+  { label:'10–30', min:10, max:30 },
+  { label:'20–50', min:20, max:50 },
+];
+
+const MASCOTS = {
+  'บวก':{e:'🐱',name:'แมวน้อย',hue:330,bg:'rgba(190,30,105,.72)'},
+  'ลบ': {e:'🐶',name:'หมาน้อย',hue:35, bg:'rgba(180,90,0,.72)'},
+  'คูณ':{e:'🐰',name:'กระต่าย',hue:140,bg:'rgba(0,145,55,.72)'},
+  'หาร':{e:'🐻',name:'หมีน้อย',hue:210,bg:'rgba(18,75,195,.72)'},
+  'ผสม':{e:'🦊',name:'จิ้งจอก',hue:25, bg:'rgba(180,65,0,.72)'},
+};
+
+const CONN = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[17,18],[18,19],[19,20],[0,17],
+];
+const TIPS = [4,8,12,16,20];
+
+// ════════════════════════════════════════════════════════════
+//  STATE
+// ════════════════════════════════════════════════════════════
+const G = {
+  screen:'modeSelect', inputMode:null,
+  gameMode:null,
+  numPreset:0, useCustom:false, numMin:1, numMax:9,
+  customEdit:false, customField:'min', customMinStr:'1', customMaxStr:'9',
+  rangePopup:false,
+  qText:'', qAns:0, qChoices:[], qStartMs:0,
+  score:0, qIdx:0, correct:0, combo:0, maxCombo:0, startMs:0, gameEndMs:0,
+  fb:'', fbMs:0, answered:false, tuFired:false,
+  freezeLeft:0, hintLeft:0,
+  freezeActive:false, freezeMs:0,
+  hintActive:false, hintMs:0, hintLimit:1.2,
+  quitPopup:false,
+  lastInteract:0, hoverIdx:-1, hoverMs:0,
+  mascotT:0, bgHue:220,
+};
+
+// ════════════════════════════════════════════════════════════
+//  HIGH SCORE
+// ════════════════════════════════════════════════════════════
+let HS = {};
+try { HS = JSON.parse(localStorage.getItem('hmg_hs') || '{}'); } catch(_) {}
+function hsKey() {
+  const [lo,hi] = effectiveRange();
+  return `${G.gameMode}_${lo}_${hi}`;
+}
+function saveHS() {
+  const k = hsKey();
+  if (!HS[k] || G.score > HS[k]) HS[k] = G.score;
+  try { localStorage.setItem('hmg_hs', JSON.stringify(HS)); } catch(_) {}
+}
+
+// ════════════════════════════════════════════════════════════
+//  MEDIAPIPE  — สร้างหลัง CDN โหลดเสร็จ
+// ════════════════════════════════════════════════════════════
+let mpData   = null;
+let mpHands  = null;
+let mpCamera = null;
+
+function initMediaPipe() {
+  mpHands = new Hands({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`,
+  });
+  mpHands.setOptions({
+    maxNumHands:2, modelComplexity:1,
+    minDetectionConfidence:0.65, minTrackingConfidence:0.55,
+  });
+  mpHands.onResults(r => { mpData = r; });
+}
+
+function allPts() {
+  if (!mpData || !mpData.multiHandLandmarks) return [];
+  return mpData.multiHandLandmarks.flatMap(h =>
+    h.map(lm => ({ x:(1-lm.x)*W, y:lm.y*H }))
+  );
+}
+function tipPts() {
+  if (!mpData || !mpData.multiHandLandmarks) return [];
+  return mpData.multiHandLandmarks.flatMap(h =>
+    TIPS.map(i => ({ x:(1-h[i].x)*W, y:h[i].y*H }))
+  );
+}
+function isPeace() {
+  if (!mpData || !mpData.multiHandLandmarks) return false;
+  return mpData.multiHandLandmarks.some(lm =>
+    lm[8].y<lm[6].y && lm[12].y<lm[10].y &&
+    lm[16].y>lm[14].y && lm[20].y>lm[18].y
+  );
+}
+
+// ════════════════════════════════════════════════════════════
+//  WEB AUDIO
+// ════════════════════════════════════════════════════════════
+let ac = null;
+function getAC() {
+  if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+  return ac;
+}
+function beep(freq, dur, type='sine', vol=0.15) {
+  try {
+    const a=getAC(), o=a.createOscillator(), g=a.createGain();
+    o.connect(g); g.connect(a.destination);
+    o.type=type; o.frequency.value=freq;
+    g.gain.setValueAtTime(vol,a.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001,a.currentTime+dur);
+    o.start(); o.stop(a.currentTime+dur);
+  } catch(_) {}
+}
+const SFX = {
+  ok()    { beep(660,.09);setTimeout(()=>beep(880,.09),85);setTimeout(()=>beep(1100,.18),170); },
+  wrong() { beep(180,.3,'sawtooth',.12); },
+  tick()  { beep(500,.04,'square',.07); },
+  combo() { beep(1320,.1);setTimeout(()=>beep(1760,.15),75); },
+  pow()   { beep(440,.06);setTimeout(()=>beep(660,.1),55);setTimeout(()=>beep(880,.14),120); },
+};
+
+// ════════════════════════════════════════════════════════════
+//  MUSIC PLAYER
+// ════════════════════════════════════════════════════════════
+let musicEl=null, musicPlaying=false;
+document.getElementById('mPickBtn').onclick = () =>
+  document.getElementById('mFileIn').click();
+document.getElementById('mFileIn').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  if (musicEl) { musicEl.pause(); URL.revokeObjectURL(musicEl.src); }
+  musicEl = new Audio(URL.createObjectURL(f));
+  musicEl.loop = true;
+  musicEl.volume = +document.getElementById('mVol').value;
+  musicEl.play(); musicPlaying = true;
+  document.getElementById('mPlayBtn').textContent = '⏸';
+  document.getElementById('mName').textContent = '🎵 '+f.name.replace(/\.[^.]+$/,'');
+};
+document.getElementById('mPlayBtn').onclick = () => {
+  if (!musicEl) return;
+  if (musicPlaying) {
+    musicEl.pause(); musicPlaying=false;
+    document.getElementById('mPlayBtn').textContent='▶';
+  } else {
+    musicEl.play(); musicPlaying=true;
+    document.getElementById('mPlayBtn').textContent='⏸';
+  }
+};
+document.getElementById('mVol').oninput = e => {
+  if (musicEl) musicEl.volume = +e.target.value;
+};
+
+// ════════════════════════════════════════════════════════════
+//  DECORATIONS
+// ════════════════════════════════════════════════════════════
+let stars=[], clouds=[];
+function buildDeco() {
+  stars = Array.from({length:68}, () => ({
+    x:Math.random()*W, y:Math.random()*H,
+    r:Math.random()*1.7+0.3,
+    tw:Math.random()*Math.PI*2, sp:Math.random()*0.022+0.006,
+  }));
+  clouds = Array.from({length:5}, (_,i) => ({
+    x:(i/5)*W+Math.random()*160, y:Math.random()*H*0.35,
+    rx:Math.random()*110+60, sp:Math.random()*0.2+0.06,
+    a:Math.random()*0.09+0.03,
+  }));
+}
+buildDeco();
+
+// ════════════════════════════════════════════════════════════
+//  EFFECTS
+// ════════════════════════════════════════════════════════════
+let particles=[], ringC=null, ringMs=0;
+let flashMs=0, flashCol='255,60,60', shakeMs=0;
+let powerMsg='', powerMsgMs=0, comboMs=0;
+
+function spawnParticles(cx,cy,hue) {
+  for (let i=0;i<44;i++) {
+    const a=Math.random()*Math.PI*2, sp=110+Math.random()*270;
+    particles.push({
+      x:cx,y:cy,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
+      life:0,ml:.44+Math.random()*.42,
+      r:3+Math.random()*7, h:hue+(Math.random()*70-35)|0,
+    });
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  DRAW HELPERS
+// ════════════════════════════════════════════════════════════
+function rr(x,y,w,h,r,fill,stroke,lw=2) {
+  ctx.beginPath(); ctx.roundRect(x,y,w,h,r);
+  if(fill){ctx.fillStyle=fill;ctx.fill();}
+  if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=lw;ctx.stroke();}
+}
+function tx(t,x,y,sz,col='#fff',align='center',bold=false) {
+  ctx.font=`${bold?'bold ':''}${sz}px 'Segoe UI',sans-serif`;
+  ctx.fillStyle=col; ctx.textAlign=align; ctx.textBaseline='middle';
+  ctx.fillText(t,x,y);
+}
+function txs(t,x,y,sz,col='#fff',blur=14) {
+  ctx.font=`bold ${sz}px 'Segoe UI',sans-serif`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.shadowColor='rgba(0,0,0,.88)'; ctx.shadowBlur=blur;
+  ctx.fillStyle=col; ctx.fillText(t,x,y); ctx.shadowBlur=0;
+}
+function inB(px,py,b) {
+  return px>b.x && px<b.x+b.w && py>b.y && py<b.y+b.h;
+}
+function handIn(b)  { return allPts().some(p=>inB(p.x,p.y,b)); }
+function tipIn(b)   { return tipPts().some(p=>inB(p.x,p.y,b)); }
+function anyIn(b)   { return G.inputMode==='camera' ? handIn(b) : tipIn(b); }
+
+// ════════════════════════════════════════════════════════════
+//  GAME LOGIC
+// ════════════════════════════════════════════════════════════
+const rnd = (a,b) => Math.floor(Math.random()*(b-a+1))+a;
+
+function effectiveRange() {
+  if (G.useCustom) return [G.numMin, G.numMax];
+  const p = PRESETS[G.numPreset];
+  return [p.min, p.max];
+}
+
+function genQ(mode) {
+  const [lo,hi] = effectiveRange();
+  let a=rnd(lo,hi), b=rnd(lo,hi), ans, txt;
+  if (mode==='บวก')      { ans=a+b; txt=`${a}  +  ${b}  =  ?`; }
+  else if (mode==='ลบ')  { if(a<b)[a,b]=[b,a]; ans=a-b; txt=`${a}  −  ${b}  =  ?`; }
+  else if (mode==='คูณ') { const ma=Math.min(a,12),mb=Math.min(b,12); ans=ma*mb; txt=`${ma}  ×  ${mb}  =  ?`; }
+  else if (mode==='หาร') {
+    ans=rnd(1,Math.max(1,(hi/2)|0));
+    const div=rnd(2,Math.max(2,(hi/ans)|0));
+    a=ans*div; txt=`${a}  ÷  ${div}  =  ?`;
+  } else {
+    return genQ(['บวก','ลบ','คูณ'][rnd(0,2)]);
+  }
+
+  // สร้างตัวเลือกผิด 3 ตัวที่ไม่ซ้ำกับคำตอบและไม่ซ้ำกันเอง
+  const opts = new Set([ans]);
+  // ระยะห่างเริ่มจากน้อยไปมาก เพื่อให้ตัวเลือกดูสมเหตุสมผล ไม่ไกลเกินไป
+  const maxSpread = Math.max(3, Math.min(10, Math.ceil((hi - lo + 1) / 2)));
+  let guard = 0;
+  while (opts.size < 4 && guard < 500) {
+    guard++;
+    const offset = rnd(1, maxSpread);
+    const candidate = ans + (Math.random() < 0.5 ? offset : -offset);
+    // อนุญาตเลขลบได้ (สำหรับเลขที่อยู่ใกล้ 0) แต่ไม่ซ้ำกับที่มีอยู่
+    if (!opts.has(candidate)) opts.add(candidate);
+  }
+  // fallback แบบปลอดภัย: ถ้ายังไม่ครบ 4 ตัว ค่อยๆ เพิ่มจากค่าที่ห่างจาก ans แน่นอน
+  let fallbackStep = maxSpread + 1;
+  while (opts.size < 4) {
+    const candidate = ans + fallbackStep;
+    if (!opts.has(candidate)) opts.add(candidate);
+    fallbackStep++;
+  }
+
+  const optsArr = Array.from(opts).sort(() => Math.random() - 0.5);
+  return { txt, ans, opts: optsArr };
+}
+
+function nextQ() {
+  if (G.qIdx>=TOTAL_Q) {
+    if (!G.gameEndMs) G.gameEndMs=performance.now();
+    G.screen='end';
+    saveHS();
+    return;
+  }
+  const q=genQ(G.gameMode);
+  G.qText=q.txt; G.qAns=q.ans; G.qChoices=q.opts;
+  G.qStartMs=performance.now();
+  G.fb=''; G.fbMs=0; G.answered=false; G.tuFired=false;
+  G.hoverIdx=-1; G.hoverMs=0;
+}
+
+function initGame() {
+  Object.assign(G,{
+    score:0,qIdx:0,correct:0,combo:0,maxCombo:0,
+    freezeLeft:0,hintLeft:0,
+    freezeActive:false,hintActive:false,
+    quitPopup:false,startMs:performance.now(),gameEndMs:0,
+  });
+  nextQ();
+}
+
+function boxes() {
+  const MUSIC_BAR_H = 56; // ความสูงแถบเพลงด้านล่าง กันไม่ให้กล่องคำตอบจมไปซ้อนทับ
+  const playH = H - MUSIC_BAR_H;          // พื้นที่เล่นเกมจริง (เหนือแถบเพลง)
+  const s = Math.min(W, playH) * .205;
+  const m = Math.min(W, playH) * .055;
+  return [
+    {x:m,      y:playH*.245,   w:s,h:s},
+    {x:W-s-m,  y:playH*.245,   w:s,h:s},
+    {x:m,      y:playH-s-m,    w:s,h:s},
+    {x:W-s-m,  y:playH-s-m,    w:s,h:s},
+  ];
+}
+
+function modeBtns() {
+  const bw=Math.min(W*.145,132),bh=Math.min(H*.092,62);
+  // กระจายเต็มหน้าจอ แบ่ง 5 ช่องเท่ากัน
+  const slotW=W/5;
+  const by=H*.415;
+  return ['บวก','ลบ','คูณ','หาร','ผสม'].map((m,i)=>({
+    x:slotW*i+(slotW-bw)/2, y:by, w:bw, h:bh, mode:m
+  }));
+}
+
+// ════════════════════════════════════════════════════════════
+//  TRIGGERS
+// ════════════════════════════════════════════════════════════
+function triggerOK(i,bxs,now) {
+  if (G.answered) return;
+  G.answered=true; G.fb='OK'; G.fbMs=now;
+  G.correct++; G.combo++; if(G.combo>G.maxCombo)G.maxCombo=G.combo;
+  if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
+  comboMs=now;
+  G.score += 10+(G.combo>=2?G.combo*3:0);
+  const b=bxs[i]; ringC={x:b.x+b.w/2,y:b.y+b.h/2}; ringMs=now;
+  spawnParticles(ringC.x,ringC.y,MASCOTS[G.gameMode].hue);
+  flashCol='255,215,0'; flashMs=now;
+  SFX.ok(); if(G.combo>=3)SFX.combo();
+}
+function triggerWrong(now) {
+  if (G.answered) return;
+  G.answered=true; G.fb='WRONG'; G.fbMs=now; G.combo=0;
+  if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
+  flashCol='255,30,30'; flashMs=now; shakeMs=now; SFX.wrong();
+}
+function triggerTU(now) {
+  if (G.tuFired||G.answered) return;
+  G.tuFired=true; G.answered=true; G.fb='TIMEUP'; G.fbMs=now; G.combo=0;
+  if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
+  flashCol='255,80,0'; flashMs=now; shakeMs=now; SFX.wrong();
+}
+
+// ════════════════════════════════════════════════════════════
+//  CAMERA HOVER PROCESSOR  (เรียกทุก frame ระหว่างเล่น)
+// ════════════════════════════════════════════════════════════
+function camHover(now) {
+  if (G.screen!=='play'||G.answered||G.fb!==''||G.quitPopup) return;
+  const bxs=boxes(); let found=false;
+  for (let i=0;i<bxs.length;i++) {
+    if (handIn(bxs[i])) {
+      found=true;
+      if (G.hoverIdx!==i) { G.hoverIdx=i; G.hoverMs=now; }
+      if ((now-G.hoverMs)/HOVER_MS>=1) {
+        G.lastInteract=now;
+        if(G.qChoices[i]===G.qAns) triggerOK(i,bxs,now);
+        else triggerWrong(now);
+      }
+      break;
+    }
+  }
+  if (!found) G.hoverIdx=-1;
+}
+
+// ════════════════════════════════════════════════════════════
+//  DRAW: BACKGROUND
+// ════════════════════════════════════════════════════════════
+function drawBG() {
+  if (G.inputMode==='camera') return;
+  G.bgHue=(G.bgHue+.032)%360;
+  const g=ctx.createLinearGradient(0,0,W,H);
+  g.addColorStop(0,`hsl(${G.bgHue},55%,7%)`);
+  g.addColorStop(1,`hsl(${(G.bgHue+55)%360},45%,5%)`);
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  clouds.forEach(c=>{
+    c.x-=c.sp; if(c.x+c.rx<0)c.x=W+c.rx;
+    ctx.beginPath(); ctx.ellipse(c.x,c.y,c.rx,c.rx*.38,0,0,Math.PI*2);
+    ctx.fillStyle=`rgba(255,255,255,${c.a})`; ctx.fill();
+  });
+  stars.forEach(s=>{
+    s.tw+=s.sp;
+    const a=Math.max(0,.18+Math.sin(s.tw)*.3);
+    ctx.beginPath(); ctx.arc(s.x,s.y,Math.max(0.1,s.r),0,Math.PI*2);
+    ctx.fillStyle=`rgba(255,255,255,${a})`; ctx.fill();
+  });
+}
+
+// ════════════════════════════════════════════════════════════
+//  DRAW: HAND OVERLAY
+// ════════════════════════════════════════════════════════════
+function drawHands() {
+  if (G.inputMode!=='camera'||!mpData||!mpData.multiHandLandmarks) return;
+
+  mpData.multiHandLandmarks.forEach(lm => {
+    const pts=lm.map(p=>({x:(1-p.x)*W,y:p.y*H}));
+
+    ctx.strokeStyle='rgba(255,255,160,.2)'; ctx.lineWidth=1.8;
+    CONN.forEach(([a,b])=>{
+      ctx.beginPath(); ctx.moveTo(pts[a].x,pts[a].y);
+      ctx.lineTo(pts[b].x,pts[b].y); ctx.stroke();
+    });
+    pts.forEach((p,i)=>{
+      const isTip=TIPS.includes(i);
+      if (isTip) {
+        ctx.beginPath(); ctx.arc(p.x,p.y,20,0,Math.PI*2);
+        ctx.fillStyle='rgba(255,255,100,.1)'; ctx.fill();
+        ctx.beginPath(); ctx.arc(p.x,p.y,9,0,Math.PI*2);
+        ctx.fillStyle='rgba(255,255,80,.85)'; ctx.fill();
+        ctx.beginPath(); ctx.arc(p.x,p.y,4,0,Math.PI*2);
+        ctx.fillStyle='#fff'; ctx.fill();
+      } else {
+        ctx.beginPath(); ctx.arc(p.x,p.y,4,0,Math.PI*2);
+        ctx.fillStyle='rgba(200,200,255,.42)'; ctx.fill();
+      }
+    });
+  });
+}
+
+// ════════════════════════════════════════════════════════════
+//  DRAW: EFFECTS
+// ════════════════════════════════════════════════════════════
+function drawFX(now) {
+  // flash
+  if(flashMs>0){const t=(now-flashMs)/1000;if(t<.28){ctx.fillStyle=`rgba(${flashCol},${.45*(1-t/.28)})`;ctx.fillRect(0,0,W,H);}}
+  // ring
+  if(ringC){const t=(now-ringMs)/1000;if(t<.7){const r=Math.max(0.1,(t/.7)*255),al=Math.max(0,1-t/.7);ctx.beginPath();ctx.arc(ringC.x,ringC.y,r,0,Math.PI*2);ctx.strokeStyle=`rgba(255,215,0,${al})`;ctx.lineWidth=Math.max(0.1,5*al+1.5);ctx.stroke();ctx.beginPath();ctx.arc(ringC.x,ringC.y,Math.max(0.1,r*.5),0,Math.PI*2);ctx.strokeStyle=`rgba(255,120,200,${al*.5})`;ctx.lineWidth=3;ctx.stroke();}}
+  // particles
+  particles=particles.filter(p=>{
+    p.life+=1/60; if(p.life>p.ml)return false;
+    const al=Math.max(0,1-p.life/p.ml),px=p.x+p.vx*p.life,py=p.y+p.vy*p.life+115*p.life*p.life;
+    if(al<=0)return false;
+    ctx.beginPath();ctx.arc(px,py,Math.max(0.1,p.r*al),0,Math.PI*2);
+    ctx.fillStyle=`hsla(${p.h},100%,65%,${al})`;ctx.fill();
+    return true;
+  });
+  // hint glow
+  if(G.hintActive){const t=(now-G.hintMs)/1000;if(t<G.hintLimit){const bxs=boxes(),pulse=.28+Math.sin(t*11)*.22;bxs.forEach((b,i)=>{if(G.qChoices[i]===G.qAns){ctx.beginPath();ctx.roundRect(b.x,b.y,b.w,b.h,20);ctx.fillStyle=`rgba(0,255,150,${pulse})`;ctx.fill();}});}else G.hintActive=false;}
+  // power msg
+  if(powerMsg&&now-powerMsgMs<1200){const t=(now-powerMsgMs)/1000,al=t<.8?1:1-(t-.8)/.4;txs(powerMsg,W/2,H/2-100-t*40,Math.min(W*.048,38),`rgba(255,230,50,${al})`,18);}
+}
+
+// ════════════════════════════════════════════════════════════
+//  SCREEN: MODE SELECT
+// ════════════════════════════════════════════════════════════
+function drawModeSelect() {
+  const pulse=1+Math.sin(G.mascotT*2.2)*.025;
+  ctx.save();ctx.translate(W/2,H*.155);ctx.scale(pulse,pulse);
+  txs('🐾  Hand Math Game',0,0,Math.min(W*.053,43),'#FFE082',18);ctx.restore();
+  txs('เลือกโหมดการเล่น',W/2,H*.265,Math.min(W*.028,22),'rgba(255,255,255,.7)',8);
+
+  const bw=Math.min(W*.34,285),bh=Math.min(H*.165,120),gap=Math.min(W*.052,44);
+  const sx=(W-(bw*2+gap))/2,by=H*.36;
+  const cB={x:sx,y:by,w:bw,h:bh}, tB={x:sx+bw+gap,y:by,w:bw,h:bh};
+  const cH=anyIn(cB),tH=anyIn(tB);
+
+  rr(cB.x,cB.y,cB.w,cB.h,22,cH?'rgba(118,46,252,.58)':'rgba(255,255,255,.08)',cH?'#a87fff':'rgba(255,255,255,.28)',cH?3:1.8);
+  ctx.font=`${Math.min(bh*.35,42)}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('📷',cB.x+bw/2,cB.y+bh*.37);
+  txs('ใช้กล้อง',cB.x+bw/2,cB.y+bh*.66,Math.min(W*.026,20),'#fff',8);
+  tx('ตรวจจับมือ 21 จุด',cB.x+bw/2,cB.y+bh*.84,Math.min(W*.015,12),'rgba(255,255,255,.45)');
+
+  rr(tB.x,tB.y,tB.w,tB.h,22,tH?'rgba(0,175,75,.58)':'rgba(255,255,255,.08)',tH?'#00e676':'rgba(255,255,255,.28)',tH?3:1.8);
+  ctx.font=`${Math.min(bh*.35,42)}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('👆',tB.x+bw/2,tB.y+bh*.37);
+  txs('แตะหน้าจอ',tB.x+bw/2,tB.y+bh*.66,Math.min(W*.026,20),'#fff',8);
+  tx('ไม่ต้องกล้อง',tB.x+bw/2,tB.y+bh*.84,Math.min(W*.015,12),'rgba(255,255,255,.45)');
+
+  ctx.font=`${Math.min(W,H)*.088}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('🐾',W/2,H*.76+Math.sin(G.mascotT)*10);
+  tx('ดับเบิ้ลคลิก / ⛶ = เต็มจอ',W/2,H*.88,Math.min(W*.016,12),'rgba(255,255,255,.26)');
+
+  const now=performance.now();
+  if(now-G.lastInteract>CD_MS){
+    if(cH){selectMode('camera');}
+    else if(tH){selectMode('touch');}
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  SCREEN: MENU SELECT
+// ════════════════════════════════════════════════════════════
+function drawMenuSelect() {
+  rr(W/2-218,18,436,66,20,'rgba(0,0,0,.6)','rgba(255,255,255,.2)',1.5);
+  txs('🐾  เลือกด่าน',W/2,51,Math.min(W*.04,32),'#FFE082');
+
+  // operation buttons
+  const btns=modeBtns();
+  btns.forEach(b=>{
+    const m=MASCOTS[b.mode],hov=anyIn(b);
+    rr(b.x,b.y,b.w,b.h,16,hov?m.bg:'rgba(255,255,255,.14)',hov?'#fff':'rgba(255,255,255,.42)',hov?3:2);
+    ctx.font=`${Math.min(b.w*.3,28)}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(m.e,b.x+b.w/2,b.y+b.h*.37);
+    txs(b.mode,b.x+b.w/2,b.y+b.h*.73,Math.min(b.w*.18,14),hov?'#fff':'#ddd',7);
+  });
+
+  // HS
+  const [lo,hi]=effectiveRange();
+  const hs=HS[`${G.gameMode||'ผสม'}_${lo}_${hi}`]||0;
+  if(hs>0)txs(`🏅 สถิติ: ${hs} คะแนน`,W/2,H*.62,Math.min(W*.019,14),'#ffd700',8);
+
+  // mascot
+  ctx.font=`${Math.min(W,H)*.1}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(MASCOTS[G.gameMode||'ผสม'].e,W/2,H*.75+Math.sin(G.mascotT)*9);
+  tx('ชูนิ้วไปแตะด่านที่ชอบ!',W/2,H*.88,Math.min(W*.022,16),'rgba(255,255,255,.45)');
+
+  // back
+  const bk={x:16,y:16,w:106,h:40};
+  rr(bk.x,bk.y,bk.w,bk.h,12,anyIn(bk)?'rgba(255,255,255,.2)':'rgba(255,255,255,.07)','rgba(255,255,255,.28)',1.5);
+  tx('← กลับ',bk.x+bk.w/2,bk.y+bk.h/2,Math.min(W*.019,13),'#ddd');
+
+  // ── กล่องเลือกช่วงตัวเลข มุมล่างขวา ──
+  drawRangeBadge();
+
+  const now3=performance.now();
+  if(!G.rangePopup && now3-G.lastInteract>CD_MS){
+    if(anyIn(bk)){G.screen='modeSelect';G.lastInteract=now3;return;}
+    for(const b of btns){if(anyIn(b)){G.gameMode=b.mode;G.screen='confirm';G.lastInteract=now3;break;}}
+  }
+
+  if(G.rangePopup) drawRangePopup();
+}
+
+// ════════════════════════════════════════════════════════════
+//  กล่องเล็กแสดงช่วงตัวเลข มุมล่างขวา (กดเพื่อเปิด popup เลือก)
+// ════════════════════════════════════════════════════════════
+function rangeBadgeBox() {
+  const bw=Math.min(W*.22,170), bh=Math.min(H*.075,52);
+  const musicBarH = 56; // ความสูงประมาณของ #mbar (กันไม่ให้ถูกบัง)
+  return { x: W-bw-16, y: H-bh-16-musicBarH, w:bw, h:bh };
+}
+
+function drawRangeBadge() {
+  const [lo,hi]=effectiveRange();
+  const b=rangeBadgeBox();
+  const hov=anyIn(b);
+  rr(b.x,b.y,b.w,b.h,16,
+    hov?'rgba(120,80,255,.55)':'rgba(120,80,255,.28)',
+    hov?'#a87fff':'rgba(255,255,255,.35)', hov?3:2);
+  txs(`🔢 ${lo}–${hi}`, b.x+b.w/2, b.y+b.h/2, Math.min(W*.024,18), '#fff', 8);
+
+  const now=performance.now();
+  if(hov && now-G.lastInteract>CD_MS && !G.rangePopup){
+    G.rangePopup=true; G.lastInteract=now;
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  POPUP เลือกช่วงตัวเลข — ปุ่มใหญ่ น่ารัก กดง่ายด้วยกล้อง
+// ════════════════════════════════════════════════════════════
+function drawRangePopup() {
+  ctx.fillStyle='rgba(0,0,0,.72)'; ctx.fillRect(0,0,W,H);
+
+  const pw=Math.min(W*.82,460), ph=Math.min(H*.72,560);
+  const px=W/2-pw/2, py=H/2-ph/2;
+  rr(px,py,pw,ph,28,'rgba(18,10,38,.96)','rgba(255,255,255,.2)',2);
+
+  txs('🔢  เลือกช่วงตัวเลข',W/2,py+42,Math.min(W*.034,27),'#FFE082');
+
+  // ── ปุ่ม preset ใหญ่ๆ ไอคอนน่ารัก จัดเป็น grid 2 คอลัมน์ ──
+  const icons = ['🐣','🦋','🐢','🦒'];   // ไอคอนแยกตามระดับความยาก
+  const cols=2, rows=Math.ceil(PRESETS.length/cols);
+  const gridW=pw*0.84, gridH=ph*0.5;
+  const cw=gridW/cols - 14, ch=gridH/rows - 14;
+  const gx=px+(pw-gridW)/2, gy=py+78;
+
+  PRESETS.forEach((p,i)=>{
+    const col=i%cols, row=Math.floor(i/cols);
+    const bx=gx+col*(cw+14), by2=gy+row*(ch+14);
+    const pb={x:bx,y:by2,w:cw,h:ch};
+    const sel=!G.useCustom && G.numPreset===i;
+    const hov=anyIn(pb);
+    rr(pb.x,pb.y,pb.w,pb.h,18,
+      sel?'rgba(120,80,255,.62)':hov?'rgba(120,80,255,.4)':'rgba(255,255,255,.1)',
+      sel?'#a87fff':'rgba(255,255,255,.32)', sel?3:1.8);
+    ctx.font=`${Math.min(ch*.4,34)}px serif`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(icons[i%icons.length], bx+cw/2, by2+ch*0.36);
+    txs(p.label, bx+cw/2, by2+ch*0.74, Math.min(W*.026,20), sel?'#fff':'rgba(255,255,255,.85)', 7);
+
+    const now=performance.now();
+    if(hov && now-G.lastInteract>CD_MS){
+      G.numPreset=i; G.useCustom=false; G.lastInteract=now;
+    }
+  });
+
+  // ── ปุ่มกำหนดเอง ──
+  const custB={x:gx, y:gy+rows*(ch+14)+6, w:gridW, h:Math.min(ph*0.12,56)};
+  const custHov=anyIn(custB);
+  rr(custB.x,custB.y,custB.w,custB.h,16,
+    G.useCustom?'rgba(255,165,0,.55)':custHov?'rgba(255,165,0,.32)':'rgba(255,255,255,.1)',
+    G.useCustom?'#ffd700':'rgba(255,255,255,.3)', G.useCustom?2.5:1.5);
+  txs(G.useCustom?`✏️ กำหนดเอง: ${G.numMin}–${G.numMax}`:'✏️ กำหนดช่วงเอง',
+    custB.x+custB.w/2, custB.y+custB.h/2, Math.min(W*.022,17),
+    G.useCustom?'#ffd700':'rgba(255,255,255,.8)', 7);
+
+  const now2=performance.now();
+  if(custHov && now2-G.lastInteract>CD_MS){
+    G.useCustom=true; G.customEdit=true; G.customField='min';
+    G.customMinStr=String(G.numMin); G.customMaxStr=String(G.numMax);
+    G.lastInteract=now2;
+  }
+
+  // ── ปุ่มปิด popup (ใหญ่ กดง่าย) ──
+  const closeB={x:W/2-110, y:py+ph-66, w:220, h:50};
+  const closeHov=anyIn(closeB);
+  rr(closeB.x,closeB.y,closeB.w,closeB.h,16,
+    closeHov?'rgba(0,178,75,.62)':'rgba(0,178,75,.25)','#00c853',2.5);
+  txs('✅ ตกลง', closeB.x+closeB.w/2, closeB.y+closeB.h/2, Math.min(W*.024,18),'#fff',8);
+
+  const now3=performance.now();
+  if(closeHov && now3-G.lastInteract>CD_MS){
+    G.rangePopup=false; G.lastInteract=now3;
+  }
+
+  if(G.customEdit) drawCustomEditor();
+}
+
+// ════════════════════════════════════════════════════════════
+//  DRAW: CUSTOM EDITOR (numpad overlay)
+// ════════════════════════════════════════════════════════════
+function drawCustomEditor() {
+  ctx.fillStyle='rgba(0,0,0,.7)';ctx.fillRect(0,0,W,H);
+  const pw=Math.min(W*.72,380),ph=Math.min(H*.55,360);
+  const px=W/2-pw/2,py=H/2-ph/2;
+  rr(px,py,pw,ph,24,'rgba(18,10,38,.97)','rgba(255,255,255,.22)',2);
+  txs('✏️  กำหนดช่วงตัวเลขเอง',W/2,py+36,Math.min(W*.03,23),'#fff');
+
+  const fields=[
+    {label:'ตัวเลขต่ำสุด',val:G.customMinStr,key:'min',x:px+pw*.12,y:py+70},
+    {label:'ตัวเลขสูงสุด',val:G.customMaxStr,key:'max',x:px+pw*.55,y:py+70},
+  ];
+  fields.forEach(f=>{
+    const fw=pw*.36,fh=52,active=G.customField===f.key;
+    tx(f.label,f.x+fw/2,f.y-14,Math.min(W*.015,12),'rgba(255,255,255,.6)');
+    rr(f.x,f.y,fw,fh,10,active?'rgba(168,127,255,.35)':'rgba(255,255,255,.1)',active?'#a87fff':'rgba(255,255,255,.3)',active?2.5:1.5);
+    txs(f.val||'…',f.x+fw/2,f.y+fh/2,Math.min(W*.032,26),active?'#ffd700':'#fff',8);
+    const fb={x:f.x,y:f.y,w:fw,h:fh},now=performance.now();
+    if(anyIn(fb)&&now-G.lastInteract>CD_MS){G.customField=f.key;G.lastInteract=now;}
+  });
+
+  const pad=['7','8','9','4','5','6','1','2','3','0','⌫','✔'];
+  const cols=4,kw=(pw*.88)/cols-6,kh=Math.min(46,(ph*.42)/3);
+  const ksx=px+pw*.06,ksy=py+148;
+  pad.forEach((k,i)=>{
+    const col=i%cols,row=Math.floor(i/cols);
+    const kx=ksx+col*(kw+6),ky=ksy+row*(kh+6);
+    const kb={x:kx,y:ky,w:kw,h:kh},hov=anyIn(kb);
+    const isOK=k==='✔',isDel=k==='⌫';
+    rr(kx,ky,kw,kh,8,isOK?(hov?'rgba(0,200,80,.7)':'rgba(0,200,80,.28)'):isDel?(hov?'rgba(220,50,50,.7)':'rgba(220,50,50,.28)'):(hov?'rgba(255,255,255,.28)':'rgba(255,255,255,.1)'),isOK?'#00c853':isDel?'#e53935':'rgba(255,255,255,.3)',1.5);
+    txs(k,kx+kw/2,ky+kh/2,Math.min(W*.022,17),isOK?'#afffca':isDel?'#ffaaaa':'#fff',6);
+    const now=performance.now();
+    if(anyIn(kb)&&now-G.lastInteract>CD_MS){
+      G.lastInteract=now;
+      let str=G.customField==='min'?G.customMinStr:G.customMaxStr;
+      if(k==='⌫'){str=str.slice(0,-1);}
+      else if(k==='✔'){
+        const mn=parseInt(G.customMinStr)||0,mx=parseInt(G.customMaxStr)||0;
+        if(mn>=0&&mx>mn){G.numMin=mn;G.numMax=mx;G.useCustom=true;}
+        G.customEdit=false;return;
+      } else {if(str.length<4)str+=k;}
+      if(G.customField==='min')G.customMinStr=str;else G.customMaxStr=str;
+    }
+  });
+
+  const cancelB={x:W/2-70,y:py+ph-44,w:140,h:36};
+  rr(cancelB.x,cancelB.y,cancelB.w,cancelB.h,10,anyIn(cancelB)?'rgba(255,255,255,.2)':'rgba(255,255,255,.08)','rgba(255,255,255,.3)',1.5);
+  tx('ยกเลิก',cancelB.x+cancelB.w/2,cancelB.y+cancelB.h/2,Math.min(W*.017,13),'#ccc');
+  const now=performance.now();
+  if(anyIn(cancelB)&&now-G.lastInteract>CD_MS){G.customEdit=false;G.useCustom=false;G.lastInteract=now;}
+}
+
+// ════════════════════════════════════════════════════════════
+//  SCREEN: CONFIRM
+// ════════════════════════════════════════════════════════════
+function drawConfirm() {
+  const m=MASCOTS[G.gameMode];
+  rr(W/2-250,H/2-188,500,376,28,'rgba(0,0,0,.82)','rgba(255,255,255,.18)',2);
+  ctx.font=`${Math.min(W*.1,76)}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(m.e,W/2,H/2-108+Math.sin(G.mascotT)*10);
+  const [lo,hi]=effectiveRange();
+  txs(`ด่าน ${G.gameMode}  •  ${lo}–${hi}`,W/2,H/2-26,Math.min(W*.038,30),`hsl(${m.hue},90%,75%)`);
+  tx(`${m.name} จะช่วยคุณ!`,W/2,H/2+18,Math.min(W*.024,18),'rgba(255,255,255,.6)');
+
+  const okB={x:W/2-212,y:H/2+58,w:182,h:64},cnB={x:W/2+30,y:H/2+58,w:182,h:64};
+  const oh=anyIn(okB),ch=anyIn(cnB);
+  rr(okB.x,okB.y,okB.w,okB.h,14,oh?'rgba(0,178,75,.65)':'rgba(0,178,75,.2)','#00c853',2.5);
+  txs('✅  เริ่มเลย!',okB.x+okB.w/2,okB.y+okB.h/2,Math.min(W*.025,18),'#fff',8);
+  rr(cnB.x,cnB.y,cnB.w,cnB.h,14,ch?'rgba(212,0,0,.65)':'rgba(212,0,0,.2)','#e53935',2.5);
+  txs('❌  เปลี่ยน',cnB.x+cnB.w/2,cnB.y+cnB.h/2,Math.min(W*.025,18),'#fff',8);
+
+  const now=performance.now();
+  if(now-G.lastInteract>CD_MS){
+    if(oh){G.screen='play';initGame();G.lastInteract=now;}
+    else if(ch){G.screen='menuSelect';G.lastInteract=now;}
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  SCREEN: PLAY
+// ════════════════════════════════════════════════════════════
+function drawPlay(now) {
+  const msc=MASCOTS[G.gameMode];
+  const elapsed=(now-G.qStartMs)/1000;
+  const tLeft=Math.max(0,Q_SECS-elapsed);
+  // time up check
+  if(tLeft<=0&&!G.answered) triggerTU(now);
+
+  // advance to next question
+  if(G.answered&&(now-G.fbMs)>=FB_MS){
+    G.qIdx++;
+    nextQ();
+    return;
+  }
+
+  // TOP BAR
+  const barH=Math.min(H*.118,90);
+  ctx.fillStyle='rgba(0,0,0,.7)';ctx.fillRect(0,0,W,barH);
+
+  const tw=W*.48,tx2=W/2-tw/2,ty=barH-13;
+  rr(tx2,ty,tw,8,4,'rgba(255,255,255,.1)',null);
+  const pct=tLeft/Q_SECS;
+  const tc=pct>.5?'#00e676':pct>.25?'#ffeb3b':'#ff1744';
+  if(pct>0)rr(tx2,ty,tw*pct,8,4,tc,null);
+
+  // tick sound last 3s
+  if(tLeft<=3&&tLeft>0&&!G.answered){
+    const prev=Q_SECS-(now-16-G.qStartMs)/1000;
+    if(Math.floor(prev)>Math.floor(tLeft))SFX.tick();
+  }
+
+  ctx.font=`${Math.min(barH*.5,34)}px serif`;ctx.textAlign='left';ctx.textBaseline='middle';
+  ctx.fillText(msc.e,14,barH/2);
+  txs(`${Math.ceil(tLeft)}`,W/2,barH/2-3,Math.min(W*.04,28),tc,10);
+  tx(`⭐ ${G.score}`,W-14,barH/2,Math.min(W*.027,20),'#ffd54f','right',true);
+  tx(`${G.qIdx+1} / ${TOTAL_Q}`,W/2,barH-23,Math.min(W*.017,13),'rgba(255,255,255,.44)');
+
+  // COMBO
+  if(G.combo>=2){
+    const age=(now-comboMs)/1000,sc2=age<.28?1+((.28-age)/.28)*.55:1;
+    ctx.save();ctx.translate(W/2,barH+34);ctx.scale(sc2,sc2);
+    txs(`🔥 COMBO ×${G.combo}!`,0,0,Math.min(W*.029,22),G.combo>=5?'#ff4fc8':'#ff9800',12);
+    ctx.restore();
+  }
+
+  // QUESTION BOX
+  const qbW=Math.min(W*.63,492),qbH=Math.min(H*.108,78);
+  const qbY=barH+(G.combo>=2?52:10);
+  rr(W/2-qbW/2,qbY,qbW,qbH,20,'rgba(0,0,0,.58)','rgba(255,255,255,.26)',2);
+  txs(G.qText,W/2,qbY+qbH/2,Math.min(W*.06,47),'#fff');
+  const [lo,hi]=effectiveRange();
+  tx(`ช่วงตัวเลข: ${lo}–${hi}`,W/2,qbY+qbH+12,Math.min(W*.015,12),'rgba(255,255,255,.38)');
+
+  // ANSWER BOXES
+  const bxs=boxes();
+  bxs.forEach((b,i)=>{
+    let bg='rgba(255,255,255,.12)',br='rgba(255,255,255,.3)',lw=2;
+    if(G.fb==='OK'){bg='rgba(0,190,80,.44)';br='#00e676';lw=3;}
+    else if(G.fb==='WRONG'||G.fb==='TIMEUP'){
+      bg=G.qChoices[i]===G.qAns?'rgba(0,190,80,.44)':'rgba(210,0,0,.3)';
+      br=G.qChoices[i]===G.qAns?'#00e676':'#ff1744';lw=G.qChoices[i]===G.qAns?3:2;
+    } else {
+      const hov=anyIn(b);
+      if(hov){bg='rgba(255,255,255,.26)';br='#fff';lw=3;}
+      // hover progress arc (camera)
+      if(G.inputMode==='camera'&&G.hoverIdx===i&&!G.answered){
+        const prog=Math.min(1,(now-G.hoverMs)/HOVER_MS);
+        const cx2=b.x+b.w/2,cy2=b.y+b.h/2;
+        ctx.beginPath();ctx.arc(cx2,cy2,b.w*.46,-Math.PI/2,-Math.PI/2+prog*Math.PI*2);
+        ctx.strokeStyle='rgba(255,255,100,.68)';ctx.lineWidth=5;ctx.stroke();
+      }
+    }
+    rr(b.x,b.y,b.w,b.h,20,bg,br,lw);
+    ctx.font=`${Math.min(b.w*.15,14)}px serif`;ctx.textAlign='left';ctx.textBaseline='top';
+    ctx.fillText(msc.e,b.x+7,b.y+7);
+    txs(String(G.qChoices[i]),b.x+b.w/2,b.y+b.h/2,Math.min(b.w*.29,43),'#fff');
+  });
+
+  // FEEDBACK
+  if(G.fb==='OK')     txs('🎉  ถูกต้อง!',W/2,H/2,Math.min(W*.07,56),'#ffd700',16);
+  if(G.fb==='WRONG')  txs('❌  ผิด!',    W/2,H/2,Math.min(W*.07,56),'#ff4444',16);
+  if(G.fb==='TIMEUP') txs('⏰  หมดเวลา!',W/2,H/2,Math.min(W*.065,52),'#ff6b35',16);
+
+  // QUIT BUTTON
+  const qb={x:16,y:16,w:88,h:38};
+  const qbH2=anyIn(qb);
+  rr(qb.x,qb.y,qb.w,qb.h,10,qbH2?'rgba(210,0,0,.42)':'rgba(210,0,0,.14)','rgba(210,0,0,.7)',1.5);
+  tx('🚪 ออก',qb.x+qb.w/2,qb.y+qb.h/2,Math.min(W*.017,13),'#ffaaaa');
+  if(G.inputMode==='camera'&&qbH2&&now-G.lastInteract>CD_MS){G.quitPopup=true;G.lastInteract=now;}
+}
+
+// ════════════════════════════════════════════════════════════
+//  SCREEN: QUIT POPUP
+// ════════════════════════════════════════════════════════════
+function drawQuitPopup() {
+  ctx.fillStyle='rgba(0,0,0,.75)';ctx.fillRect(0,0,W,H);
+  const pw=Math.min(W*.68,412),ph=Math.min(H*.32,220);
+  rr(W/2-pw/2,H/2-ph/2,pw,ph,24,'rgba(18,8,38,.97)','rgba(255,255,255,.22)',2);
+  txs('🚪  ออกจากเกม?',W/2,H/2-ph/2+42,Math.min(W*.036,28),'#fff');
+  tx('คะแนนปัจจุบันจะหายไปนะ!',W/2,H/2-ph/2+82,Math.min(W*.022,16),'rgba(255,200,100,.9)');
+
+  const yw=Math.min(pw*.38,148),yh=Math.min(ph*.26,50);
+  const yB={x:W/2-yw-8,y:H/2+ph/2-yh-18,w:yw,h:yh};
+  const nB={x:W/2+8,   y:H/2+ph/2-yh-18,w:yw,h:yh};
+  const yH=anyIn(yB),nH=anyIn(nB);
+  rr(yB.x,yB.y,yB.w,yB.h,12,yH?'rgba(210,0,0,.7)':'rgba(210,0,0,.25)','#e53935',2.5);
+  txs('✅  ออกเลย',yB.x+yw/2,yB.y+yh/2,Math.min(W*.022,17),'#fff',8);
+  rr(nB.x,nB.y,nB.w,nB.h,12,nH?'rgba(0,178,75,.7)':'rgba(0,178,75,.25)','#00c853',2.5);
+  txs('❌  เล่นต่อ',nB.x+yw/2,nB.y+yh/2,Math.min(W*.022,17),'#fff',8);
+
+  const now=performance.now();
+  if(now-G.lastInteract>CD_MS){
+    if(yH){G.screen='menuSelect';G.quitPopup=false;G.lastInteract=now;}
+    else if(nH){G.quitPopup=false;G.lastInteract=now;}
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  SCREEN: END
+// ════════════════════════════════════════════════════════════
+function drawEnd(now) {
+  const msc=MASCOTS[G.gameMode];
+  const elapsed=Math.floor(((G.gameEndMs||now)-G.startMs)/1000);
+  const pct=G.correct/TOTAL_Q;
+  const grade=pct>=.9?'🏆 ยอดเยี่ยม!':pct>=.7?'⭐ เก่งมาก!':pct>=.5?'👍 ทำได้ดี!':'💪 สู้ต่อไป!';
+  const hsVal=HS[hsKey()]||0;
+  const isNew=G.score>0&&G.score>=hsVal;
+
+  rr(W/2-274,H/2-262,548,524,30,'rgba(0,0,0,.88)','rgba(255,255,255,.18)',2);
+  ctx.font=`${Math.min(W*.1,76)}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(msc.e,W/2,H/2-190+Math.sin(G.mascotT)*9);
+  if(isNew)txs('✨  สถิติใหม่!  ✨',W/2,H/2-132,Math.min(W*.026,20),'#ffd700',14);
+  txs('สรุปผลการเล่น',W/2,H/2-102,Math.min(W*.038,29),'#FFE082');
+  txs(grade,W/2,H/2-60,Math.min(W*.036,27),'#fff');
+
+  const rows=[
+    ['⭐ คะแนน',`${G.score} คะแนน`],
+    ['✅ ตอบถูก',`${G.correct} / ${TOTAL_Q} ข้อ`],
+    ['🔥 Combo สูงสุด',`${G.maxCombo}×`],
+    ['⏱ เวลา',`${elapsed} วินาที`],
+    ['🏅 สถิติสูงสุด',`${hsVal} คะแนน`],
+  ];
+  rows.forEach((r,i)=>{
+    const ry=H/2-8+i*50;
+    rr(W/2-218,ry-21,436,42,10,'rgba(255,255,255,.07)','rgba(255,255,255,.12)',1);
+    tx(r[0],W/2-70,ry+1,Math.min(W*.021,14),'#999');
+    txs(r[1],W/2+84,ry+1,Math.min(W*.024,17),'#fff',7);
+  });
+
+  const reB={x:W/2-220,y:H/2+256,w:200,h:52};
+  const mnB={x:W/2+20, y:H/2+256,w:200,h:52};
+  const rH=anyIn(reB),mH=anyIn(mnB);
+  rr(reB.x,reB.y,reB.w,reB.h,14,rH?'rgba(0,178,75,.65)':'rgba(0,178,75,.2)','#00c853',2.5);
+  txs('🔄 เล่นอีกครั้ง',reB.x+reB.w/2,reB.y+reB.h/2,Math.min(W*.022,16),'#fff',8);
+  rr(mnB.x,mnB.y,mnB.w,mnB.h,14,mH?'rgba(120,80,255,.65)':'rgba(120,80,255,.2)','#a87fff',2.5);
+  txs('🏠 กลับเมนู',mnB.x+mnB.w/2,mnB.y+mnB.h/2,Math.min(W*.022,16),'#fff',8);
+  tx(G.inputMode==='camera'?'✌️ ชูสองนิ้ว = กลับเมนู':'',W/2,H/2+244,Math.min(W*.016,12),'rgba(255,255,255,.35)');
+
+  const now2=performance.now();
+  if(now2-G.lastInteract>900){
+    if(rH){G.screen='play';initGame();G.lastInteract=now2;}
+    else if(mH||isPeace()){G.screen='menuSelect';G.lastInteract=now2;}
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  MAIN LOOP
+// ════════════════════════════════════════════════════════════
+function frame(now) {
+  ctx.clearRect(0,0,W,H);
+  drawBG();
+  ctx.save();
+
+  // screen shake
+  if(shakeMs>0){
+    const t=(now-shakeMs)/1000;
+    if(t<.5)ctx.translate(Math.sin(t*44)*20*Math.pow(1-t/.5,2),0);
+  }
+
+  // camera hover each frame
+  if(G.inputMode==='camera')camHover(now);
+
+  switch(G.screen){
+    case 'modeSelect':  drawModeSelect(); break;
+    case 'menuSelect':  drawMenuSelect(); break;
+    case 'confirm':     drawConfirm();    break;
+    case 'play':        drawPlay(now);    break;
+    case 'end':         drawEnd(now);     break;
+  }
+
+  if(G.quitPopup)drawQuitPopup();
+  drawFX(now);
+  drawHands();
+  ctx.restore();
+  G.mascotT+=.047;
+  requestAnimationFrame(frame);
+}
+
+// ════════════════════════════════════════════════════════════
+//  SELECT MODE
+// ════════════════════════════════════════════════════════════
+function selectMode(mode) {
+  G.inputMode=mode; G.screen='menuSelect'; G.lastInteract=performance.now();
+  if(mode==='camera'){
+    vid.style.display='block'; veil.style.display='block';
+    startCamera();
+  } else {
+    vid.style.display='none'; veil.style.display='none';
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  CAMERA
+// ════════════════════════════════════════════════════════════
+async function startCamera() {
+  loader.style.display='flex'; loaderTxt.textContent='กำลังเปิดกล้อง...';
+  try {
+    const stream=await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},
+    });
+    vid.srcObject=stream;
+    await new Promise(r=>{vid.onloadedmetadata=r;});
+    mpCamera=new Camera(vid,{
+      onFrame:async()=>{await mpHands.send({image:vid});},
+      width:1280,height:720,
+    });
+    mpCamera.start();
+    loader.style.display='none';
+  } catch(err) {
+    loader.innerHTML=`
+      <div style="color:#fff;text-align:center;padding:30px">
+        <div style="font-size:44px">📵</div>
+        <p style="font-size:18px;margin-top:12px">เปิดกล้องไม่ได้</p>
+        <p style="font-size:13px;color:rgba(255,255,255,.5);margin-top:8px">
+          อนุญาตกล้องใน browser<br>หรือเลือกโหมดแตะแทน
+        </p>
+        <button onclick="
+          document.getElementById('loader').style.display='none';
+          document.getElementById('vid').style.display='none';
+          document.getElementById('veil').style.display='none';
+          G.inputMode=null;G.screen='modeSelect';
+        " style="margin-top:18px;padding:13px 28px;border-radius:14px;border:none;
+          background:#7B2FFF;color:#fff;font-size:15px;cursor:pointer;font-weight:bold">
+          ← กลับไปเลือกโหมด
+        </button>
+      </div>`;
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  POINTER INPUT  (touch + mouse)
+// ════════════════════════════════════════════════════════════
+cvs.addEventListener('pointerdown', e=>{
+  const rx=e.clientX,ry=e.clientY,now=performance.now();
+  if(ac&&ac.state==='suspended')ac.resume();
+
+  // quit popup takes priority
+  if(G.quitPopup){
+    const pw=Math.min(W*.68,412),ph=Math.min(H*.32,220);
+    const yw=Math.min(pw*.38,148),yh=Math.min(ph*.26,50);
+    const yB={x:W/2-yw-8,y:H/2+ph/2-yh-18,w:yw,h:yh};
+    const nB={x:W/2+8,   y:H/2+ph/2-yh-18,w:yw,h:yh};
+    if(inB(rx,ry,yB)){G.screen='menuSelect';G.quitPopup=false;G.lastInteract=now;}
+    else if(inB(rx,ry,nB)){G.quitPopup=false;G.lastInteract=now;}
+    return;
+  }
+  if(G.customEdit)return; // custom editor handled by anyIn each frame
+  if(now-G.lastInteract<CD_MS)return;
+
+  switch(G.screen){
+    case 'modeSelect':{
+      const bw=Math.min(W*.34,285),bh=Math.min(H*.165,120),gap=Math.min(W*.052,44);
+      const sx=(W-(bw*2+gap))/2,by=H*.36;
+      if(inB(rx,ry,{x:sx,y:by,w:bw,h:bh}))selectMode('camera');
+      else if(inB(rx,ry,{x:sx+bw+gap,y:by,w:bw,h:bh}))selectMode('touch');
+      break;
+    }
+    case 'menuSelect':{
+      // ── ถ้า popup เปิดอยู่ ให้ popup จัดการ touch เอง ──
+      if (G.rangePopup) {
+        if (G.customEdit) break; // numpad จัดการเองด้วย anyIn ทุก frame
+        const pw=Math.min(W*.82,460), ph=Math.min(H*.72,560);
+        const px=W/2-pw/2, py=H/2-ph/2;
+        const icons_cols=2, icons_rows=Math.ceil(PRESETS.length/icons_cols);
+        const gridW=pw*0.84, gridH=ph*0.5;
+        const cw=gridW/icons_cols-14, ch=gridH/icons_rows-14;
+        const gx=px+(pw-gridW)/2, gy=py+78;
+        PRESETS.forEach((p,i)=>{
+          const col=i%icons_cols, row=Math.floor(i/icons_cols);
+          const bx=gx+col*(cw+14), by2=gy+row*(ch+14);
+          if(inB(rx,ry,{x:bx,y:by2,w:cw,h:ch})){G.numPreset=i;G.useCustom=false;G.lastInteract=now;}
+        });
+        const custB={x:gx,y:gy+icons_rows*(ch+14)+6,w:gridW,h:Math.min(ph*0.12,56)};
+        if(inB(rx,ry,custB)){
+          G.useCustom=true;G.customEdit=true;G.customField='min';
+          G.customMinStr=String(G.numMin);G.customMaxStr=String(G.numMax);G.lastInteract=now;
+        }
+        const closeB={x:W/2-110,y:py+ph-66,w:220,h:50};
+        if(inB(rx,ry,closeB)){G.rangePopup=false;G.lastInteract=now;}
+        break;
+      }
+
+      // ── ไม่มี popup: ปุ่มปกติ ──
+      if(inB(rx,ry,{x:16,y:16,w:106,h:40})){G.screen='modeSelect';G.lastInteract=now;break;}
+      for(const b of modeBtns()){if(inB(rx,ry,b)){G.gameMode=b.mode;G.screen='confirm';G.lastInteract=now;break;}}
+      // กล่องช่วงตัวเลข มุมล่างขวา
+      const rbB=rangeBadgeBox();
+      if(inB(rx,ry,rbB)){G.rangePopup=true;G.lastInteract=now;}
+      break;
+    }
+    case 'confirm':{
+      if(inB(rx,ry,{x:W/2-212,y:H/2+58,w:182,h:64})){G.screen='play';initGame();G.lastInteract=now;}
+      else if(inB(rx,ry,{x:W/2+30,y:H/2+58,w:182,h:64})){G.screen='menuSelect';G.lastInteract=now;}
+      break;
+    }
+    case 'play':{
+      if(inB(rx,ry,{x:16,y:16,w:88,h:38})){G.quitPopup=true;G.lastInteract=now;break;}
+      if(!G.answered&&G.fb===''){
+        const bxs=boxes();
+        bxs.forEach((b,i)=>{
+          if(inB(rx,ry,b)){
+            G.lastInteract=now;
+            if(G.qChoices[i]===G.qAns)triggerOK(i,bxs,now);
+            else triggerWrong(now);
+          }
+        });
+      }
+      break;
+    }
+    case 'end':{
+      const reB={x:W/2-220,y:H/2+256,w:200,h:52},mnB={x:W/2+20,y:H/2+256,w:200,h:52};
+      if(inB(rx,ry,reB)){G.screen='play';initGame();G.lastInteract=now;}
+      else if(inB(rx,ry,mnB)){G.screen='menuSelect';G.lastInteract=now;}
+      break;
+    }
+  }
+});
+
+// ════════════════════════════════════════════════════════════
+//  BOOT  — รอ CDN โหลดเสร็จก่อนสร้าง MediaPipe
+// ════════════════════════════════════════════════════════════
+function boot() {
+  // ตรวจว่า Hands class พร้อมแล้ว
+  if (typeof Hands === 'undefined' || typeof Camera === 'undefined') {
+    setTimeout(boot, 100);
+    return;
+  }
+  initMediaPipe();            // สร้าง mpHands หลัง CDN โหลด
+  loader.style.display='none'; // ซ่อน loader → แสดงหน้าแรกเลย
+  requestAnimationFrame(frame);
+}
+
+boot(); // เริ่ม!
+</script>
+
+<!--
+════════════════════════════════════════════════════════════════
+  คำอธิบายโค้ด  Hand Math Game  v3
+════════════════════════════════════════════════════════════════
+
+โครงสร้างหลัก
+─────────────
+  - ไฟล์เดียวจบ (HTML + CSS + JS) ไม่ต้องติดตั้งอะไรเพิ่ม
+  - ใช้ HTML5 Canvas วาดทุกอย่างใน 60fps
+  - โหลด MediaPipe Hands จาก CDN และรอให้ ready ก่อน (boot loop)
+
+หน้าจอทั้งหมด (G.screen)
+──────────────────────────
+  modeSelect  → เลือก 📷 กล้อง หรือ 👆 แตะหน้าจอ
+  menuSelect  → เลือกด่าน (บวก/ลบ/คูณ/หาร/ผสม) + ช่วงตัวเลข
+  confirm     → ยืนยันก่อนเริ่ม
+  play        → เล่นเกม
+  end         → สรุปผล
+
+ช่วงตัวเลข
+───────────
+  - Preset: 1–9 / 1–20 / 10–30 / 20–50
+  - กำหนดเอง: กด "✏️ กำหนดช่วงเอง" → numpad บนหน้าจอ
+    พิมพ์ min, max แล้วกด ✔ เพื่อยืนยัน
+
+การตรวจจับมือ (camera mode)
+────────────────────────────
+  - ใช้ MediaPipe Hands: จับ landmark ทั้ง 21 จุด ทุกนิ้ว
+  - allPts() = ทุก 21 จุดจากทุกมือ (ใช้ตรวจสอบ hover)
+  - tipPts() = เฉพาะปลายนิ้ว 5 นิ้ว (landmark 4,8,12,16,20)
+  - camHover(): ค้างนิ้วบนกล่องคำตอบ 0.7 วิ → ตอบอัตโนมัติ
+    วาด arc progress รอบกล่องให้เห็นด้วย
+
+Logic ข้อคำถาม (ไม่ค้างอีกแล้ว)
+───────────────────────────────────
+  drawPlay() เช็คทุก frame:
+    1. ถ้า tLeft <= 0 → triggerTU() (time up)
+    2. ถ้า G.answered && (now - G.fbMs) >= FB_MS → G.qIdx++ → nextQ()
+    3. nextQ() รีเซ็ตทุก flag และสร้างคำถามใหม่
+  triggerOK/Wrong/TU ทุกตัวมี if(G.answered) return; ป้องกัน double-fire
+
+Power-ups
+─────────
+  ❄️ หยุดเวลา: หยุด timer 3 วินาที (ใช้ได้ 1 ครั้ง/เกม)
+  💡 ใบ้คำตอบ: กล่องคำตอบถูกจะกระพริบสีเขียว 1.2 วิ
+
+เพลง
+────
+  กดปุ่ม "🎵 เลือกเพลง" → เลือกไฟล์ mp3/wav จากเครื่อง
+  รองรับ loop, ปรับ volume ได้
+
+Host บน GitHub Pages
+─────────────────────
+  1. สร้าง repo ใหม่บน github.com
+  2. อัปโหลด index.html
+  3. Settings → Pages → Source: main → Save
+  4. ได้ลิงก์ https://username.github.io/repo-name
+  5. ส่งให้คนอื่นเปิดเล่นได้เลย — กล้องต้องการ https เท่านั้น
+
+════════════════════════════════════════════════════════════════
+-->
+</body>
+</html>
