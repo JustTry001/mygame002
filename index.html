@@ -323,6 +323,7 @@ function anyIn(b)   { return G.inputMode==='camera' ? handIn(b) : tipIn(b); }
 //  GAME LOGIC
 // ════════════════════════════════════════════════════════════
 const rnd = (a,b) => Math.floor(Math.random()*(b-a+1))+a;
+const shuffle = arr => arr.slice().sort(() => Math.random() - 0.5);
 
 function effectiveRange() {
   if (G.useCustom) return [G.numMin, G.numMax];
@@ -394,14 +395,14 @@ function nextQ() {
   G.qText=q.txt; G.qAns=q.ans; G.qChoices=q.opts;
   G.qStartMs=performance.now();
   G.fb=''; G.fbMs=0; G.answered=false; G.tuFired=false;
-  G.players.forEach(p => { p.answered=false; p.fb=''; p.choice=-1; });
+  G.players.forEach(p => { p.answered=false; p.fb=''; p.choice=-1; p.choices=shuffle(q.opts); p.add=0; p.responseMs=0; });
   G.hoverIdx=-1; G.hoverMs=0; G.hoverByPlayer=G.players.map(()=>({idx:-1,ms:0}));
 }
 
 function initGame() {
   Object.assign(G,{
     score:0,qIdx:0,correct:0,combo:0,maxCombo:0,
-    players:Array.from({length:G.playerCount},()=>({score:0,correct:0,combo:0,maxCombo:0,answered:false,fb:'',choice:-1})),
+    players:Array.from({length:G.playerCount},()=>({score:0,correct:0,combo:0,maxCombo:0,answered:false,fb:'',choice:-1,choices:[],add:0,firstBonus:0,roundsWon:0,responseSum:0,responseCount:0,responseMs:0})),
     freezeLeft:0,hintLeft:0,
     freezeActive:false,hintActive:false,
     quitPopup:false,startMs:performance.now(),gameEndMs:0,
@@ -412,20 +413,25 @@ function initGame() {
 function boxes() {
   const MUSIC_BAR_H = 56; // ความสูงแถบเพลงด้านล่าง กันไม่ให้กล่องคำตอบจมไปซ้อนทับ
   const playH = H - MUSIC_BAR_H;          // พื้นที่เล่นเกมจริง (เหนือแถบเพลง)
-  const halfW = G.playerCount === 2 ? W/2 : W;
-  const s = Math.min(halfW, playH) * (G.playerCount === 2 ? .255 : .205);
-  const m = Math.min(halfW, playH) * (G.playerCount === 2 ? .045 : .055);
+  const stacked = G.playerCount === 2 && W < 700 && H > W;
+  const halfW = G.playerCount === 2 && !stacked ? W/2 : W;
+  const zoneH = G.playerCount === 2 && stacked ? (playH - 92) / 2 : playH;
+  const s = Math.min(halfW, zoneH) * (G.playerCount === 2 ? .19 : .17);
+  const m = Math.min(halfW, zoneH) * (G.playerCount === 2 ? .05 : .052);
+  const top = G.playerCount === 2 && stacked ? 92 : 0;
   const x0 = 0;
   return [
-    {x:x0+m,          y:playH*.28,   w:s,h:s},
-    {x:x0+halfW-s-m,  y:playH*.28,   w:s,h:s},
-    {x:x0+m,          y:playH-s-m,   w:s,h:s},
-    {x:x0+halfW-s-m,  y:playH-s-m,   w:s,h:s},
+    {x:x0+m,          y:top+zoneH*.35,   w:s,h:s},
+    {x:x0+halfW-s-m,  y:top+zoneH*.35,   w:s,h:s},
+    {x:x0+m,          y:top+zoneH-s-m,   w:s,h:s},
+    {x:x0+halfW-s-m,  y:top+zoneH-s-m,   w:s,h:s},
   ];
 }
 function playerBoxes(playerIdx) {
   const bxs = boxes().map(b => ({...b}));
-  if (G.playerCount === 2 && playerIdx === 1) bxs.forEach(b => { b.x += W/2; });
+  const stacked = G.playerCount === 2 && W < 700 && H > W;
+  if (G.playerCount === 2 && playerIdx === 1 && stacked) bxs.forEach(b => { b.y += (H - 56 - 92) / 2; });
+  else if (G.playerCount === 2 && playerIdx === 1) bxs.forEach(b => { b.x += W/2; });
   return bxs;
 }
 
@@ -444,9 +450,12 @@ function modeBtns() {
 //  TRIGGERS
 // ════════════════════════════════════════════════════════════
 function finishIfAllAnswered(now) {
-  if (G.playerCount === 1 || G.players.every(p => p.answered)) {
+  const everyoneDone = G.players.every(p => p.answered);
+  const anyCorrect = G.playerCount === 2 && G.players.some(p => p.fb === 'OK');
+  const waitAfterCorrect = anyCorrect && G.players.some(p => !p.answered) && now - G.fbMs > 2200;
+  if (G.playerCount === 1 || everyoneDone || waitAfterCorrect) {
     G.answered = true;
-    G.fbMs = now;
+    if (!G.fbMs) G.fbMs = now;
     if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
   }
 }
@@ -458,19 +467,24 @@ function triggerOK(i,bxs,now,playerIdx=0) {
   G.correct++; G.combo++; if(G.combo>G.maxCombo)G.maxCombo=G.combo;
   p.correct++; p.combo++; if(p.combo>p.maxCombo)p.maxCombo=p.combo;
   comboMs=now;
-  const add = 10+(p.combo>=2?p.combo*3:0);
+  const first = G.playerCount===2 && !G.players.some((pl,idx)=>idx!==playerIdx && pl.fb==='OK');
+  const add = G.playerCount===2 ? (first ? 20 : 10) : 10+(p.combo>=2?p.combo*3:0);
+  if(first){p.firstBonus+=10;p.roundsWon++;}
+  p.add=add;p.responseMs=now-G.qStartMs;p.responseSum+=p.responseMs;p.responseCount++;
   p.score += add;
   G.score = G.players.reduce((sum,pl)=>sum+pl.score,0);
   const b=bxs[i]; ringC={x:b.x+b.w/2,y:b.y+b.h/2}; ringMs=now;
   spawnParticles(ringC.x,ringC.y,MASCOTS[G.gameMode].hue);
   flashCol='255,215,0'; flashMs=now;
   SFX.ok(); if(G.combo>=3)SFX.combo();
+  if(G.playerCount===2 && !G.fbMs) G.fbMs=now;
   finishIfAllAnswered(now);
 }
 function triggerWrong(now,playerIdx=0,choice=-1) {
   const p = G.players[playerIdx] || G;
   if (p.answered || G.answered) return;
   p.answered=true; p.fb='WRONG'; p.choice=choice;
+  p.add=0;p.responseMs=now-G.qStartMs;p.responseSum+=p.responseMs;p.responseCount++;
   G.fb='WRONG'; G.combo=0; p.combo=0;
   flashCol='255,30,30'; flashMs=now; shakeMs=now; SFX.wrong();
   finishIfAllAnswered(now);
@@ -500,7 +514,7 @@ function camHover(now) {
         G.hoverIdx = i; G.hoverMs = hov.ms;
         if ((now-hov.ms)/HOVER_MS>=1) {
           G.lastInteract=now;
-          if(G.qChoices[i]===G.qAns) triggerOK(i,bxs,now,pIdx);
+          if((player.choices||G.qChoices)[i]===G.qAns) triggerOK(i,bxs,now,pIdx);
           else triggerWrong(now,pIdx,i);
         }
         break;
@@ -591,31 +605,47 @@ function drawFX(now) {
 //  SCREEN: MODE SELECT
 // ════════════════════════════════════════════════════════════
 function drawModeSelect() {
+  const playH=H-56;
   const pulse=1+Math.sin(G.mascotT*2.2)*.025;
-  ctx.save();ctx.translate(W/2,H*.155);ctx.scale(pulse,pulse);
-  txs('🐾  Hand Math Game',0,0,Math.min(W*.053,43),'#FFE082',18);ctx.restore();
-  txs('เลือกโหมดการเล่น',W/2,H*.265,Math.min(W*.028,22),'rgba(255,255,255,.7)',8);
+  const glow=0.22+Math.sin(G.mascotT*1.8)*0.08;
+  const heroY=Math.max(88,playH*.16);
+  const cardY=Math.max(190,playH*.36);
+  ctx.save();
+  const rg=ctx.createRadialGradient(W/2,heroY,30,W/2,heroY,Math.min(W,H)*.55);
+  rg.addColorStop(0,`rgba(255,224,130,${glow})`);
+  rg.addColorStop(.45,'rgba(168,127,255,.11)');
+  rg.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=rg;ctx.fillRect(0,0,W,playH);
+  ctx.restore();
 
-  const bw=Math.min(W*.34,285),bh=Math.min(H*.165,120),gap=Math.min(W*.052,44);
-  const sx=(W-(bw*2+gap))/2,by=H*.36;
+  ctx.save();ctx.translate(W/2,heroY);ctx.scale(pulse,pulse);
+  txs('🐾  Hand Math Game',0,0,Math.min(W*.061,52),'#FFE082',22);ctx.restore();
+  tx('ฝึกคิดเลขให้ไว ด้วยมือหรือการแตะหน้าจอ',W/2,heroY+48,Math.min(W*.023,17),'rgba(255,255,255,.64)');
+
+  const narrow=W<620;
+  const bw=narrow?Math.min(W*.78,330):Math.min(W*.34,300);
+  const bh=Math.min(playH*.18,128),gap=narrow?14:Math.min(W*.052,44);
+  const sx=narrow?W/2-bw/2:(W-(bw*2+gap))/2,by=cardY;
   const cB={x:sx,y:by,w:bw,h:bh}, tB={x:sx+bw+gap,y:by,w:bw,h:bh};
+  if(narrow)tB.x=sx,tB.y=by+bh+gap;
   const cH=anyIn(cB),tH=anyIn(tB);
 
-  rr(cB.x,cB.y,cB.w,cB.h,22,cH?'rgba(118,46,252,.58)':'rgba(255,255,255,.08)',cH?'#a87fff':'rgba(255,255,255,.28)',cH?3:1.8);
+  rr(cB.x,cB.y,cB.w,cB.h,24,cH?'rgba(118,46,252,.68)':'rgba(255,255,255,.12)',cH?'#d7c2ff':'rgba(255,255,255,.34)',cH?3:1.8);
   ctx.font=`${Math.min(bh*.35,42)}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
-  ctx.fillText('📷',cB.x+bw/2,cB.y+bh*.37);
-  txs('ใช้กล้อง',cB.x+bw/2,cB.y+bh*.66,Math.min(W*.026,20),'#fff',8);
-  tx('ตรวจจับมือ 21 จุด',cB.x+bw/2,cB.y+bh*.84,Math.min(W*.015,12),'rgba(255,255,255,.45)');
+  ctx.fillText('📷',cB.x+bw/2,cB.y+bh*.34);
+  txs('ใช้กล้อง',cB.x+bw/2,cB.y+bh*.63,Math.min(W*.03,22),'#fff',9);
+  tx('เหมาะกับเกมโบกมือ',cB.x+bw/2,cB.y+bh*.83,Math.min(W*.017,13),'rgba(255,255,255,.54)');
 
-  rr(tB.x,tB.y,tB.w,tB.h,22,tH?'rgba(0,175,75,.58)':'rgba(255,255,255,.08)',tH?'#00e676':'rgba(255,255,255,.28)',tH?3:1.8);
+  rr(tB.x,tB.y,tB.w,tB.h,24,tH?'rgba(0,175,110,.68)':'rgba(255,255,255,.12)',tH?'#73ffbf':'rgba(255,255,255,.34)',tH?3:1.8);
   ctx.font=`${Math.min(bh*.35,42)}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
-  ctx.fillText('👆',tB.x+bw/2,tB.y+bh*.37);
-  txs('แตะหน้าจอ',tB.x+bw/2,tB.y+bh*.66,Math.min(W*.026,20),'#fff',8);
-  tx('ไม่ต้องกล้อง',tB.x+bw/2,tB.y+bh*.84,Math.min(W*.015,12),'rgba(255,255,255,.45)');
+  ctx.fillText('👆',tB.x+bw/2,tB.y+bh*.34);
+  txs('แตะหน้าจอ',tB.x+bw/2,tB.y+bh*.63,Math.min(W*.03,22),'#fff',9);
+  tx('เล่นได้ทันที',tB.x+bw/2,tB.y+bh*.83,Math.min(W*.017,13),'rgba(255,255,255,.54)');
 
-  ctx.font=`${Math.min(W,H)*.088}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
-  ctx.fillText('🐾',W/2,H*.76+Math.sin(G.mascotT)*10);
-  tx('ดับเบิ้ลคลิก / ⛶ = เต็มจอ',W/2,H*.88,Math.min(W*.016,12),'rgba(255,255,255,.26)');
+  const pawY=narrow?Math.min(playH-64,tB.y+tB.h+58):playH*.75;
+  ctx.font=`${Math.min(W,H)*.078}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText('🐾',W/2,pawY+Math.sin(G.mascotT)*8);
+  tx('ดับเบิ้ลคลิก / ⛶ = เต็มจอ',W/2,Math.min(playH-18,pawY+62),Math.min(W*.016,12),'rgba(255,255,255,.28)');
 
   const now=performance.now();
   if(now-G.lastInteract>CD_MS){
@@ -883,6 +913,7 @@ function drawPlay(now) {
   const tLeft=Math.max(0,Q_SECS-elapsed);
   // time up check
   if(tLeft<=0&&!G.answered) triggerTU(now);
+  if(G.playerCount===2 && !G.answered && G.fbMs && now-G.fbMs>2200) finishIfAllAnswered(now);
 
   // advance to next question
   if(G.answered&&(now-G.fbMs)>=FB_MS){
@@ -911,9 +942,14 @@ function drawPlay(now) {
   ctx.fillText(msc.e,14,barH/2);
   txs(`${Math.ceil(tLeft)}`,W/2,barH/2-3,Math.min(W*.04,28),tc,10);
   if(G.playerCount===2){
-    tx(`P1 ⭐ ${G.players[0]?.score||0}`,W*.25,barH/2,Math.min(W*.022,17),'#ffd54f','center',true);
-    tx(`P2 ⭐ ${G.players[1]?.score||0}`,W*.75,barH/2,Math.min(W*.022,17),'#80d8ff','center',true);
-    ctx.strokeStyle='rgba(255,255,255,.22)';ctx.lineWidth=2;ctx.setLineDash([8,10]);ctx.beginPath();ctx.moveTo(W/2,barH);ctx.lineTo(W/2,H-56);ctx.stroke();ctx.setLineDash([]);
+    const stacked=W<700&&H>W, lead=(G.players[0]?.score||0)===(G.players[1]?.score||0)?'เสมอ':(G.players[0]?.score||0)>(G.players[1]?.score||0)?'P1 นำ':'P2 นำ';
+    tx(`P1 ⭐ ${G.players[0]?.score||0}  🔥 ${G.players[0]?.combo||0}`,W*.24,barH/2,Math.min(W*.02,16),'#ffd54f','center',true);
+    tx(`P2 ⭐ ${G.players[1]?.score||0}  🔥 ${G.players[1]?.combo||0}`,W*.76,barH/2,Math.min(W*.02,16),'#80d8ff','center',true);
+    tx(lead,W/2,barH*.22,Math.min(W*.016,12),'rgba(255,255,255,.55)');
+    ctx.strokeStyle='rgba(255,255,255,.22)';ctx.lineWidth=2;ctx.setLineDash([8,10]);ctx.beginPath();
+    if(stacked){ctx.moveTo(0,(H-56+92)/2);ctx.lineTo(W,(H-56+92)/2);}
+    else {ctx.moveTo(W/2,barH);ctx.lineTo(W/2,H-56);}
+    ctx.stroke();ctx.setLineDash([]);
   } else {
     tx(`⭐ ${G.score}`,W-14,barH/2,Math.min(W*.027,20),'#ffd54f','right',true);
   }
@@ -928,7 +964,7 @@ function drawPlay(now) {
   }
 
   // QUESTION BOX
-  const qbW=Math.min(W*.63,492),qbH=Math.min(H*.108,78);
+  const qbW=Math.min(W*.58,470),qbH=Math.min(H*.1,72);
   const qbY=barH+(G.combo>=2?52:10);
   rr(W/2-qbW/2,qbY,qbW,qbH,20,'rgba(0,0,0,.58)','rgba(255,255,255,.26)',2);
   txs(G.qText,W/2,qbY+qbH/2,Math.min(W*.06,47),'#fff');
@@ -939,13 +975,19 @@ function drawPlay(now) {
   for(let pIdx=0;pIdx<G.playerCount;pIdx++){
   const bxs=playerBoxes(pIdx);
   const player=G.players[pIdx] || {answered:G.answered,fb:G.fb,choice:-1};
-  if(G.playerCount===2) txs(`P${pIdx+1}`,pIdx===0?W*.09:W*.91,barH+26,Math.min(W*.026,20),pIdx===0?'#ffd54f':'#80d8ff',8);
+  const choices=player.choices||G.qChoices;
+  if(G.playerCount===2){
+    const stacked=W<700&&H>W;
+    const labelX=stacked?W/2:(pIdx===0?W*.1:W*.9);
+    const labelY=stacked?(pIdx===0?barH+26:(H-56+92)/2+26):barH+26;
+    txs(`P${pIdx+1}`,labelX,labelY,Math.min(W*.026,20),pIdx===0?'#ffd54f':'#80d8ff',8);
+  }
   bxs.forEach((b,i)=>{
     let bg='rgba(255,255,255,.12)',br='rgba(255,255,255,.3)',lw=2;
     if(player.fb==='OK' && player.choice===i){bg='rgba(0,190,80,.44)';br='#00e676';lw=3;}
     else if(player.fb==='WRONG'||player.fb==='TIMEUP'){
-      bg=G.qChoices[i]===G.qAns?'rgba(0,190,80,.44)':'rgba(210,0,0,.3)';
-      br=G.qChoices[i]===G.qAns?'#00e676':'#ff1744';lw=G.qChoices[i]===G.qAns?3:2;
+      bg=choices[i]===G.qAns?'rgba(0,190,80,.44)':'rgba(210,0,0,.3)';
+      br=choices[i]===G.qAns?'#00e676':'#ff1744';lw=choices[i]===G.qAns?3:2;
     } else {
       const hov=G.inputMode==='camera'?handInSide(b,G.playerCount===2?pIdx:null):tipIn(b);
       if(hov){bg='rgba(255,255,255,.26)';br='#fff';lw=3;}
@@ -961,8 +1003,12 @@ function drawPlay(now) {
     rr(b.x,b.y,b.w,b.h,20,bg,br,lw);
     ctx.font=`${Math.min(b.w*.15,14)}px serif`;ctx.textAlign='left';ctx.textBaseline='top';
     ctx.fillText(msc.e,b.x+7,b.y+7);
-    txs(String(G.qChoices[i]),b.x+b.w/2,b.y+b.h/2,Math.min(b.w*.29,43),'#fff');
+    txs(String(choices[i]),b.x+b.w/2,b.y+b.h/2,Math.min(b.w*.3,38),'#fff');
   });
+  if(G.playerCount===2 && player.fb){
+    const fbTxt=player.fb==='OK'?`ถูก +${player.add}`:player.fb==='WRONG'?'ผิด':'หมดเวลา';
+    txs(fbTxt,bxs[0].x+bxs[0].w/2,bxs[0].y-20,Math.min(W*.02,15),player.fb==='OK'?'#ffd700':'#ff7777',8);
+  }
   }
 
   // FEEDBACK
@@ -1010,6 +1056,37 @@ function drawQuitPopup() {
 function drawEnd(now) {
   const msc=MASCOTS[G.gameMode];
   const elapsed=Math.floor(((G.gameEndMs||now)-G.startMs)/1000);
+  if(G.playerCount===2){
+    const p1=G.players[0],p2=G.players[1];
+    const winner=p1.score===p2.score?'DRAW!':p1.score>p2.score?'PLAYER 1 WINS!':'PLAYER 2 WINS!';
+    const pw=Math.min(W*.9,720),ph=Math.min(H*.78,560),px=W/2-pw/2,py=H/2-ph/2;
+    rr(px,py,pw,ph,28,'rgba(0,0,0,.88)','rgba(255,255,255,.2)',2);
+    txs(winner,W/2,py+42,Math.min(W*.04,30),winner==='DRAW!'?'#e0f7fa':'#ffd700',14);
+    const colW=pw*.38,c1=px+pw*.26,c2=px+pw*.74,base=py+100;
+    [[p1,c1,'#ffd54f','PLAYER 1'],[p2,c2,'#80d8ff','PLAYER 2']].forEach(([p,c,col,name])=>{
+      txs(name,c,base,Math.min(W*.025,18),col,8);
+      txs(`⭐ ${p.score}`,c,base+42,Math.min(W*.045,34),'#fff',10);
+      const acc=Math.round((p.correct/TOTAL_Q)*100);
+      const avg=p.responseCount?((p.responseSum/p.responseCount)/1000).toFixed(1):'-';
+      const rows=[`ถูก ${p.correct}/${TOTAL_Q} (${acc}%)`,`🔥 Combo ${p.maxCombo}×`,`⚡ โบนัสก่อน ${p.firstBonus}` ,`🏁 ชนะรอบ ${p.roundsWon}`,`⏱ เฉลี่ย ${avg}s`];
+      rows.forEach((r,i)=>tx(r,c,base+86+i*30,Math.min(W*.019,14),'rgba(255,255,255,.72)'));
+      rr(c-colW/2,base+250,colW,12,6,'rgba(255,255,255,.12)',null);
+      rr(c-colW/2,base+250,colW*Math.min(1,p.score/Math.max(1,p1.score,p2.score)),12,6,col,null);
+    });
+    tx(`เวลา ${elapsed} วินาที`,W/2,py+ph-112,Math.min(W*.018,13),'rgba(255,255,255,.5)');
+    const reB={x:W/2-220,y:H/2+256,w:200,h:52},mnB={x:W/2+20,y:H/2+256,w:200,h:52};
+    const rH=anyIn(reB),mH=anyIn(mnB);
+    rr(reB.x,reB.y,reB.w,reB.h,14,rH?'rgba(0,178,75,.65)':'rgba(0,178,75,.2)','#00c853',2.5);
+    txs('🔄 เล่นอีกครั้ง',reB.x+reB.w/2,reB.y+reB.h/2,Math.min(W*.022,16),'#fff',8);
+    rr(mnB.x,mnB.y,mnB.w,mnB.h,14,mH?'rgba(120,80,255,.65)':'rgba(120,80,255,.2)','#a87fff',2.5);
+    txs('🏠 กลับเมนู',mnB.x+mnB.w/2,mnB.y+mnB.h/2,Math.min(W*.022,16),'#fff',8);
+    const now2=performance.now();
+    if(now2-G.lastInteract>900){
+      if(rH){G.screen='play';initGame();G.lastInteract=now2;}
+      else if(mH||isPeace()){G.screen='menuSelect';G.lastInteract=now2;}
+    }
+    return;
+  }
   const avgCorrect = G.playerCount===2 ? G.players.reduce((s,p)=>s+p.correct,0)/(TOTAL_Q*2) : G.correct/TOTAL_Q;
   const pct=avgCorrect;
   const grade=pct>=.9?'🏆 ยอดเยี่ยม!':pct>=.7?'⭐ เก่งมาก!':pct>=.5?'👍 ทำได้ดี!':'💪 สู้ต่อไป!';
@@ -1203,10 +1280,12 @@ cvs.addEventListener('pointerdown', e=>{
 
   switch(G.screen){
     case 'modeSelect':{
-      const bw=Math.min(W*.34,285),bh=Math.min(H*.165,120),gap=Math.min(W*.052,44);
-      const sx=(W-(bw*2+gap))/2,by=H*.36;
+      const playH=H-56,narrow=W<620;
+      const bw=narrow?Math.min(W*.78,330):Math.min(W*.34,300);
+      const bh=Math.min(playH*.18,128),gap=narrow?14:Math.min(W*.052,44);
+      const sx=narrow?W/2-bw/2:(W-(bw*2+gap))/2,by=Math.max(190,playH*.36);
       if(inB(rx,ry,{x:sx,y:by,w:bw,h:bh}))selectMode('camera');
-      else if(inB(rx,ry,{x:sx+bw+gap,y:by,w:bw,h:bh}))selectMode('touch');
+      else if(inB(rx,ry,{x:narrow?sx:sx+bw+gap,y:narrow?by+bh+gap:by,w:bw,h:bh}))selectMode('touch');
       break;
     }
     case 'playerSelect':{
@@ -1255,13 +1334,15 @@ cvs.addEventListener('pointerdown', e=>{
     case 'play':{
       if(inB(rx,ry,{x:16,y:16,w:88,h:38})){G.quitPopup=true;G.lastInteract=now;break;}
       if(!G.answered){
-        const pIdx = G.playerCount===2 && rx>=W/2 ? 1 : 0;
+        const stacked=G.playerCount===2&&W<700&&H>W;
+        const pIdx = G.playerCount===2 ? (stacked ? (ry>=(H-56+92)/2?1:0) : (rx>=W/2?1:0)) : 0;
         const bxs=playerBoxes(pIdx);
-        if(G.players[pIdx]?.answered) break;
+        const player=G.players[pIdx];
+        if(player?.answered) break;
         bxs.forEach((b,i)=>{
           if(inB(rx,ry,b)){
             G.lastInteract=now;
-            if(G.qChoices[i]===G.qAns)triggerOK(i,bxs,now,pIdx);
+            if((player?.choices||G.qChoices)[i]===G.qAns)triggerOK(i,bxs,now,pIdx);
             else triggerWrong(now,pIdx,i);
           }
         });
