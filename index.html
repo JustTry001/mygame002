@@ -121,18 +121,19 @@ const TIPS = [4,8,12,16,20];
 // ════════════════════════════════════════════════════════════
 const G = {
   screen:'modeSelect', inputMode:null,
-  gameMode:null,
+  playerCount:1, gameMode:null,
   numPreset:0, useCustom:false, numMin:1, numMax:9,
   customEdit:false, customField:'min', customMinStr:'1', customMaxStr:'9',
   rangePopup:false,
   qText:'', qAns:0, qChoices:[], qStartMs:0,
   score:0, qIdx:0, correct:0, combo:0, maxCombo:0, startMs:0, gameEndMs:0,
+  players:[],
   fb:'', fbMs:0, answered:false, tuFired:false,
   freezeLeft:0, hintLeft:0,
   freezeActive:false, freezeMs:0,
   hintActive:false, hintMs:0, hintLimit:1.2,
   quitPopup:false,
-  lastInteract:0, hoverIdx:-1, hoverMs:0,
+  lastInteract:0, hoverIdx:-1, hoverMs:0, hoverByPlayer:[],
   mascotT:0, bgHue:220,
 };
 
@@ -157,14 +158,15 @@ function saveHS() {
 let mpData   = null;
 let mpHands  = null;
 let mpCamera = null;
+let mpBusy   = false;
 
 function initMediaPipe() {
   mpHands = new Hands({
     locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`,
   });
   mpHands.setOptions({
-    maxNumHands:2, modelComplexity:1,
-    minDetectionConfidence:0.65, minTrackingConfidence:0.55,
+    maxNumHands:4, modelComplexity:0,
+    minDetectionConfidence:0.58, minTrackingConfidence:0.46,
   });
   mpHands.onResults(r => { mpData = r; });
 }
@@ -172,6 +174,12 @@ function initMediaPipe() {
 function allPts() {
   if (!mpData || !mpData.multiHandLandmarks) return [];
   return mpData.multiHandLandmarks.flatMap(h =>
+    h.map(lm => ({ x:(1-lm.x)*W, y:lm.y*H }))
+  );
+}
+function handPts() {
+  if (!mpData || !mpData.multiHandLandmarks) return [];
+  return mpData.multiHandLandmarks.map(h =>
     h.map(lm => ({ x:(1-lm.x)*W, y:lm.y*H }))
   );
 }
@@ -304,6 +312,10 @@ function inB(px,py,b) {
   return px>b.x && px<b.x+b.w && py>b.y && py<b.y+b.h;
 }
 function handIn(b)  { return allPts().some(p=>inB(p.x,p.y,b)); }
+function handInSide(b, side) {
+  if (side == null || G.playerCount < 2) return handIn(b);
+  return handPts().some(pts => pts.some(p => inB(p.x,p.y,b)));
+}
 function tipIn(b)   { return tipPts().some(p=>inB(p.x,p.y,b)); }
 function anyIn(b)   { return G.inputMode==='camera' ? handIn(b) : tipIn(b); }
 
@@ -332,24 +344,39 @@ function genQ(mode) {
     return genQ(['บวก','ลบ','คูณ'][rnd(0,2)]);
   }
 
-  // สร้างตัวเลือกผิด 3 ตัวที่ไม่ซ้ำกับคำตอบและไม่ซ้ำกันเอง
+  // 1-9 ใช้เลขใกล้ๆ กัน; ช่วง 1-20 ขึ้นไปให้เลขหลักหน่วยเหมือนกันเพื่อเพิ่มความยาก
   const opts = new Set([ans]);
-  // ระยะห่างเริ่มจากน้อยไปมาก เพื่อให้ตัวเลือกดูสมเหตุสมผล ไม่ไกลเกินไป
-  const maxSpread = Math.max(3, Math.min(10, Math.ceil((hi - lo + 1) / 2)));
-  let guard = 0;
-  while (opts.size < 4 && guard < 500) {
-    guard++;
-    const offset = rnd(1, maxSpread);
-    const candidate = ans + (Math.random() < 0.5 ? offset : -offset);
-    // อนุญาตเลขลบได้ (สำหรับเลขที่อยู่ใกล้ 0) แต่ไม่ซ้ำกับที่มีอยู่
-    if (!opts.has(candidate)) opts.add(candidate);
-  }
-  // fallback แบบปลอดภัย: ถ้ายังไม่ครบ 4 ตัว ค่อยๆ เพิ่มจากค่าที่ห่างจาก ans แน่นอน
-  let fallbackStep = maxSpread + 1;
-  while (opts.size < 4) {
-    const candidate = ans + fallbackStep;
-    if (!opts.has(candidate)) opts.add(candidate);
-    fallbackStep++;
+  if (hi <= 9) {
+    const maxSpread = Math.max(3, Math.min(8, Math.ceil((hi - lo + 1) / 2) + 2));
+    let guard = 0;
+    while (opts.size < 4 && guard < 300) {
+      guard++;
+      const offset = rnd(1, maxSpread);
+      const candidate = ans + (Math.random() < 0.5 ? offset : -offset);
+      if (candidate >= 0 && !opts.has(candidate)) opts.add(candidate);
+    }
+    let fallbackStep = 1;
+    while (opts.size < 4) {
+      const candidate = ans + fallbackStep;
+      if (!opts.has(candidate)) opts.add(candidate);
+      fallbackStep++;
+    }
+  } else {
+    const unit = ((ans % 10) + 10) % 10;
+    const maxStep = Math.max(8, Math.ceil((hi - lo + 1) / 2));
+    let guard = 0;
+    while (opts.size < 4 && guard < 500) {
+      guard++;
+      const offset = rnd(1, maxStep) * 10;
+      const candidate = ans + (Math.random() < 0.5 ? offset : -offset);
+      if (candidate >= 0 && candidate % 10 === unit && !opts.has(candidate)) opts.add(candidate);
+    }
+    let fallbackStep = 1;
+    while (opts.size < 4) {
+      const candidate = ans + fallbackStep * 10;
+      if (!opts.has(candidate)) opts.add(candidate);
+      fallbackStep++;
+    }
   }
 
   const optsArr = Array.from(opts).sort(() => Math.random() - 0.5);
@@ -367,12 +394,14 @@ function nextQ() {
   G.qText=q.txt; G.qAns=q.ans; G.qChoices=q.opts;
   G.qStartMs=performance.now();
   G.fb=''; G.fbMs=0; G.answered=false; G.tuFired=false;
-  G.hoverIdx=-1; G.hoverMs=0;
+  G.players.forEach(p => { p.answered=false; p.fb=''; p.choice=-1; });
+  G.hoverIdx=-1; G.hoverMs=0; G.hoverByPlayer=G.players.map(()=>({idx:-1,ms:0}));
 }
 
 function initGame() {
   Object.assign(G,{
     score:0,qIdx:0,correct:0,combo:0,maxCombo:0,
+    players:Array.from({length:G.playerCount},()=>({score:0,correct:0,combo:0,maxCombo:0,answered:false,fb:'',choice:-1})),
     freezeLeft:0,hintLeft:0,
     freezeActive:false,hintActive:false,
     quitPopup:false,startMs:performance.now(),gameEndMs:0,
@@ -383,21 +412,29 @@ function initGame() {
 function boxes() {
   const MUSIC_BAR_H = 56; // ความสูงแถบเพลงด้านล่าง กันไม่ให้กล่องคำตอบจมไปซ้อนทับ
   const playH = H - MUSIC_BAR_H;          // พื้นที่เล่นเกมจริง (เหนือแถบเพลง)
-  const s = Math.min(W, playH) * .205;
-  const m = Math.min(W, playH) * .055;
+  const halfW = G.playerCount === 2 ? W/2 : W;
+  const s = Math.min(halfW, playH) * (G.playerCount === 2 ? .255 : .205);
+  const m = Math.min(halfW, playH) * (G.playerCount === 2 ? .045 : .055);
+  const x0 = 0;
   return [
-    {x:m,      y:playH*.245,   w:s,h:s},
-    {x:W-s-m,  y:playH*.245,   w:s,h:s},
-    {x:m,      y:playH-s-m,    w:s,h:s},
-    {x:W-s-m,  y:playH-s-m,    w:s,h:s},
+    {x:x0+m,          y:playH*.28,   w:s,h:s},
+    {x:x0+halfW-s-m,  y:playH*.28,   w:s,h:s},
+    {x:x0+m,          y:playH-s-m,   w:s,h:s},
+    {x:x0+halfW-s-m,  y:playH-s-m,   w:s,h:s},
   ];
+}
+function playerBoxes(playerIdx) {
+  const bxs = boxes().map(b => ({...b}));
+  if (G.playerCount === 2 && playerIdx === 1) bxs.forEach(b => { b.x += W/2; });
+  return bxs;
 }
 
 function modeBtns() {
-  const bw=Math.min(W*.145,132),bh=Math.min(H*.092,62);
+  const usableW = Math.min(W, 900);
+  const bw=Math.min(usableW*.16,132),bh=Math.min(H*.092,62);
   // กระจายเต็มหน้าจอ แบ่ง 5 ช่องเท่ากัน
   const slotW=W/5;
-  const by=H*.415;
+  const by=H<620 ? H*.34 : H*.415;
   return ['บวก','ลบ','คูณ','หาร','ผสม'].map((m,i)=>({
     x:slotW*i+(slotW-bw)/2, y:by, w:bw, h:bh, mode:m
   }));
@@ -406,27 +443,42 @@ function modeBtns() {
 // ════════════════════════════════════════════════════════════
 //  TRIGGERS
 // ════════════════════════════════════════════════════════════
-function triggerOK(i,bxs,now) {
-  if (G.answered) return;
-  G.answered=true; G.fb='OK'; G.fbMs=now;
+function finishIfAllAnswered(now) {
+  if (G.playerCount === 1 || G.players.every(p => p.answered)) {
+    G.answered = true;
+    G.fbMs = now;
+    if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
+  }
+}
+function triggerOK(i,bxs,now,playerIdx=0) {
+  const p = G.players[playerIdx] || G;
+  if (p.answered || G.answered) return;
+  p.answered=true; p.fb='OK'; p.choice=i;
+  G.fb='OK';
   G.correct++; G.combo++; if(G.combo>G.maxCombo)G.maxCombo=G.combo;
-  if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
+  p.correct++; p.combo++; if(p.combo>p.maxCombo)p.maxCombo=p.combo;
   comboMs=now;
-  G.score += 10+(G.combo>=2?G.combo*3:0);
+  const add = 10+(p.combo>=2?p.combo*3:0);
+  p.score += add;
+  G.score = G.players.reduce((sum,pl)=>sum+pl.score,0);
   const b=bxs[i]; ringC={x:b.x+b.w/2,y:b.y+b.h/2}; ringMs=now;
   spawnParticles(ringC.x,ringC.y,MASCOTS[G.gameMode].hue);
   flashCol='255,215,0'; flashMs=now;
   SFX.ok(); if(G.combo>=3)SFX.combo();
+  finishIfAllAnswered(now);
 }
-function triggerWrong(now) {
-  if (G.answered) return;
-  G.answered=true; G.fb='WRONG'; G.fbMs=now; G.combo=0;
-  if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
+function triggerWrong(now,playerIdx=0,choice=-1) {
+  const p = G.players[playerIdx] || G;
+  if (p.answered || G.answered) return;
+  p.answered=true; p.fb='WRONG'; p.choice=choice;
+  G.fb='WRONG'; G.combo=0; p.combo=0;
   flashCol='255,30,30'; flashMs=now; shakeMs=now; SFX.wrong();
+  finishIfAllAnswered(now);
 }
 function triggerTU(now) {
   if (G.tuFired||G.answered) return;
   G.tuFired=true; G.answered=true; G.fb='TIMEUP'; G.fbMs=now; G.combo=0;
+  G.players.forEach(p => { if(!p.answered){p.answered=true;p.fb='TIMEUP';p.choice=-1;p.combo=0;} });
   if (G.qIdx===TOTAL_Q-1) G.gameEndMs=now;
   flashCol='255,80,0'; flashMs=now; shakeMs=now; SFX.wrong();
 }
@@ -435,21 +487,27 @@ function triggerTU(now) {
 //  CAMERA HOVER PROCESSOR  (เรียกทุก frame ระหว่างเล่น)
 // ════════════════════════════════════════════════════════════
 function camHover(now) {
-  if (G.screen!=='play'||G.answered||G.fb!==''||G.quitPopup) return;
-  const bxs=boxes(); let found=false;
-  for (let i=0;i<bxs.length;i++) {
-    if (handIn(bxs[i])) {
-      found=true;
-      if (G.hoverIdx!==i) { G.hoverIdx=i; G.hoverMs=now; }
-      if ((now-G.hoverMs)/HOVER_MS>=1) {
-        G.lastInteract=now;
-        if(G.qChoices[i]===G.qAns) triggerOK(i,bxs,now);
-        else triggerWrong(now);
+  if (G.screen!=='play'||G.answered||G.quitPopup) return;
+  for (let pIdx=0;pIdx<G.playerCount;pIdx++) {
+    const player = G.players[pIdx];
+    if (player && player.answered) continue;
+    const bxs=playerBoxes(pIdx); let found=false;
+    for (let i=0;i<bxs.length;i++) {
+      if (handInSide(bxs[i], G.playerCount === 2 ? pIdx : null)) {
+        found=true;
+        const hov = G.hoverByPlayer[pIdx] || (G.hoverByPlayer[pIdx]={idx:-1,ms:0});
+        if (hov.idx!==i) { hov.idx=i; hov.ms=now; }
+        G.hoverIdx = i; G.hoverMs = hov.ms;
+        if ((now-hov.ms)/HOVER_MS>=1) {
+          G.lastInteract=now;
+          if(G.qChoices[i]===G.qAns) triggerOK(i,bxs,now,pIdx);
+          else triggerWrong(now,pIdx,i);
+        }
+        break;
       }
-      break;
     }
+    if (!found && G.hoverByPlayer[pIdx]) G.hoverByPlayer[pIdx].idx=-1;
   }
-  if (!found) G.hoverIdx=-1;
 }
 
 // ════════════════════════════════════════════════════════════
@@ -567,10 +625,41 @@ function drawModeSelect() {
 }
 
 // ════════════════════════════════════════════════════════════
+//  SCREEN: PLAYER SELECT
+// ════════════════════════════════════════════════════════════
+function playerBtns() {
+  const bw=Math.min(W*.34,285),bh=Math.min(H*.16,116),gap=Math.min(W*.052,44);
+  const sx=(W-(bw*2+gap))/2,by=H*.36;
+  return [
+    {x:sx,y:by,w:bw,h:bh,count:1,icon:'🙂',label:'เล่น 1 คน',sub:'ฝึกคนเดียว'},
+    {x:sx+bw+gap,y:by,w:bw,h:bh,count:2,icon:'🙂🙂',label:'เล่น 2 คน',sub:'แบ่งจอซ้าย/ขวา'},
+  ];
+}
+function drawPlayerSelect() {
+  txs('เลือกจำนวนผู้เล่น',W/2,H*.22,Math.min(W*.044,34),'#FFE082',14);
+  playerBtns().forEach(b=>{
+    const hov=anyIn(b);
+    rr(b.x,b.y,b.w,b.h,20,hov?'rgba(0,178,150,.52)':'rgba(255,255,255,.09)',hov?'#00e5c0':'rgba(255,255,255,.28)',hov?3:1.8);
+    txs(b.icon,b.x+b.w/2,b.y+b.h*.34,Math.min(b.h*.29,32),'#fff',8);
+    txs(b.label,b.x+b.w/2,b.y+b.h*.64,Math.min(W*.026,20),'#fff',8);
+    tx(b.sub,b.x+b.w/2,b.y+b.h*.82,Math.min(W*.016,12),'rgba(255,255,255,.48)');
+  });
+  const bk={x:16,y:16,w:106,h:40};
+  rr(bk.x,bk.y,bk.w,bk.h,12,anyIn(bk)?'rgba(255,255,255,.2)':'rgba(255,255,255,.07)','rgba(255,255,255,.28)',1.5);
+  tx('← กลับ',bk.x+bk.w/2,bk.y+bk.h/2,Math.min(W*.019,13),'#ddd');
+  const now=performance.now();
+  if(now-G.lastInteract>CD_MS){
+    if(anyIn(bk)){G.screen='modeSelect';G.lastInteract=now;return;}
+    for(const b of playerBtns())if(anyIn(b)){G.playerCount=b.count;G.screen='menuSelect';G.lastInteract=now;break;}
+  }
+}
+
+// ════════════════════════════════════════════════════════════
 //  SCREEN: MENU SELECT
 // ════════════════════════════════════════════════════════════
 function drawMenuSelect() {
-  rr(W/2-218,18,436,66,20,'rgba(0,0,0,.6)','rgba(255,255,255,.2)',1.5);
+  const headW=Math.min(W-128,436);
+  rr(W/2-headW/2,18,headW,66,20,'rgba(0,0,0,.6)','rgba(255,255,255,.2)',1.5);
   txs('🐾  เลือกด่าน',W/2,51,Math.min(W*.04,32),'#FFE082');
 
   // operation buttons
@@ -591,7 +680,7 @@ function drawMenuSelect() {
   // mascot
   ctx.font=`${Math.min(W,H)*.1}px serif`;ctx.textAlign='center';ctx.textBaseline='middle';
   ctx.fillText(MASCOTS[G.gameMode||'ผสม'].e,W/2,H*.75+Math.sin(G.mascotT)*9);
-  tx('ชูนิ้วไปแตะด่านที่ชอบ!',W/2,H*.88,Math.min(W*.022,16),'rgba(255,255,255,.45)');
+  tx(G.playerCount===2?'โหมด 2 คน: ฝั่งซ้ายคือ P1 ฝั่งขวาคือ P2':'ชูนิ้วไปแตะด่านที่ชอบ!',W/2,H*.88,Math.min(W*.022,16),'rgba(255,255,255,.45)');
 
   // back
   const bk={x:16,y:16,w:106,h:40};
@@ -603,7 +692,7 @@ function drawMenuSelect() {
 
   const now3=performance.now();
   if(!G.rangePopup && now3-G.lastInteract>CD_MS){
-    if(anyIn(bk)){G.screen='modeSelect';G.lastInteract=now3;return;}
+    if(anyIn(bk)){G.screen='playerSelect';G.lastInteract=now3;return;}
     for(const b of btns){if(anyIn(b)){G.gameMode=b.mode;G.screen='confirm';G.lastInteract=now3;break;}}
   }
 
@@ -821,7 +910,13 @@ function drawPlay(now) {
   ctx.font=`${Math.min(barH*.5,34)}px serif`;ctx.textAlign='left';ctx.textBaseline='middle';
   ctx.fillText(msc.e,14,barH/2);
   txs(`${Math.ceil(tLeft)}`,W/2,barH/2-3,Math.min(W*.04,28),tc,10);
-  tx(`⭐ ${G.score}`,W-14,barH/2,Math.min(W*.027,20),'#ffd54f','right',true);
+  if(G.playerCount===2){
+    tx(`P1 ⭐ ${G.players[0]?.score||0}`,W*.25,barH/2,Math.min(W*.022,17),'#ffd54f','center',true);
+    tx(`P2 ⭐ ${G.players[1]?.score||0}`,W*.75,barH/2,Math.min(W*.022,17),'#80d8ff','center',true);
+    ctx.strokeStyle='rgba(255,255,255,.22)';ctx.lineWidth=2;ctx.setLineDash([8,10]);ctx.beginPath();ctx.moveTo(W/2,barH);ctx.lineTo(W/2,H-56);ctx.stroke();ctx.setLineDash([]);
+  } else {
+    tx(`⭐ ${G.score}`,W-14,barH/2,Math.min(W*.027,20),'#ffd54f','right',true);
+  }
   tx(`${G.qIdx+1} / ${TOTAL_Q}`,W/2,barH-23,Math.min(W*.017,13),'rgba(255,255,255,.44)');
 
   // COMBO
@@ -841,19 +936,23 @@ function drawPlay(now) {
   tx(`ช่วงตัวเลข: ${lo}–${hi}`,W/2,qbY+qbH+12,Math.min(W*.015,12),'rgba(255,255,255,.38)');
 
   // ANSWER BOXES
-  const bxs=boxes();
+  for(let pIdx=0;pIdx<G.playerCount;pIdx++){
+  const bxs=playerBoxes(pIdx);
+  const player=G.players[pIdx] || {answered:G.answered,fb:G.fb,choice:-1};
+  if(G.playerCount===2) txs(`P${pIdx+1}`,pIdx===0?W*.09:W*.91,barH+26,Math.min(W*.026,20),pIdx===0?'#ffd54f':'#80d8ff',8);
   bxs.forEach((b,i)=>{
     let bg='rgba(255,255,255,.12)',br='rgba(255,255,255,.3)',lw=2;
-    if(G.fb==='OK'){bg='rgba(0,190,80,.44)';br='#00e676';lw=3;}
-    else if(G.fb==='WRONG'||G.fb==='TIMEUP'){
+    if(player.fb==='OK' && player.choice===i){bg='rgba(0,190,80,.44)';br='#00e676';lw=3;}
+    else if(player.fb==='WRONG'||player.fb==='TIMEUP'){
       bg=G.qChoices[i]===G.qAns?'rgba(0,190,80,.44)':'rgba(210,0,0,.3)';
       br=G.qChoices[i]===G.qAns?'#00e676':'#ff1744';lw=G.qChoices[i]===G.qAns?3:2;
     } else {
-      const hov=anyIn(b);
+      const hov=G.inputMode==='camera'?handInSide(b,G.playerCount===2?pIdx:null):tipIn(b);
       if(hov){bg='rgba(255,255,255,.26)';br='#fff';lw=3;}
       // hover progress arc (camera)
-      if(G.inputMode==='camera'&&G.hoverIdx===i&&!G.answered){
-        const prog=Math.min(1,(now-G.hoverMs)/HOVER_MS);
+      const hovState=G.hoverByPlayer[pIdx]||{};
+      if(G.inputMode==='camera'&&hovState.idx===i&&!player.answered){
+        const prog=Math.min(1,(now-hovState.ms)/HOVER_MS);
         const cx2=b.x+b.w/2,cy2=b.y+b.h/2;
         ctx.beginPath();ctx.arc(cx2,cy2,b.w*.46,-Math.PI/2,-Math.PI/2+prog*Math.PI*2);
         ctx.strokeStyle='rgba(255,255,100,.68)';ctx.lineWidth=5;ctx.stroke();
@@ -864,10 +963,11 @@ function drawPlay(now) {
     ctx.fillText(msc.e,b.x+7,b.y+7);
     txs(String(G.qChoices[i]),b.x+b.w/2,b.y+b.h/2,Math.min(b.w*.29,43),'#fff');
   });
+  }
 
   // FEEDBACK
-  if(G.fb==='OK')     txs('🎉  ถูกต้อง!',W/2,H/2,Math.min(W*.07,56),'#ffd700',16);
-  if(G.fb==='WRONG')  txs('❌  ผิด!',    W/2,H/2,Math.min(W*.07,56),'#ff4444',16);
+  if(G.fb==='OK'&&G.playerCount===1)     txs('🎉  ถูกต้อง!',W/2,H/2,Math.min(W*.07,56),'#ffd700',16);
+  if(G.fb==='WRONG'&&G.playerCount===1)  txs('❌  ผิด!',    W/2,H/2,Math.min(W*.07,56),'#ff4444',16);
   if(G.fb==='TIMEUP') txs('⏰  หมดเวลา!',W/2,H/2,Math.min(W*.065,52),'#ff6b35',16);
 
   // QUIT BUTTON
@@ -910,7 +1010,8 @@ function drawQuitPopup() {
 function drawEnd(now) {
   const msc=MASCOTS[G.gameMode];
   const elapsed=Math.floor(((G.gameEndMs||now)-G.startMs)/1000);
-  const pct=G.correct/TOTAL_Q;
+  const avgCorrect = G.playerCount===2 ? G.players.reduce((s,p)=>s+p.correct,0)/(TOTAL_Q*2) : G.correct/TOTAL_Q;
+  const pct=avgCorrect;
   const grade=pct>=.9?'🏆 ยอดเยี่ยม!':pct>=.7?'⭐ เก่งมาก!':pct>=.5?'👍 ทำได้ดี!':'💪 สู้ต่อไป!';
   const hsVal=HS[hsKey()]||0;
   const isNew=G.score>0&&G.score>=hsVal;
@@ -922,7 +1023,13 @@ function drawEnd(now) {
   txs('สรุปผลการเล่น',W/2,H/2-102,Math.min(W*.038,29),'#FFE082');
   txs(grade,W/2,H/2-60,Math.min(W*.036,27),'#fff');
 
-  const rows=[
+  const rows=G.playerCount===2?[
+    ['P1 ⭐',`${G.players[0]?.score||0} คะแนน / ถูก ${G.players[0]?.correct||0}`],
+    ['P2 ⭐',`${G.players[1]?.score||0} คะแนน / ถูก ${G.players[1]?.correct||0}`],
+    ['รวม',`${G.score} คะแนน`],
+    ['⏱ เวลา',`${elapsed} วินาที`],
+    ['🏅 สถิติสูงสุด',`${hsVal} คะแนน`],
+  ]:[
     ['⭐ คะแนน',`${G.score} คะแนน`],
     ['✅ ตอบถูก',`${G.correct} / ${TOTAL_Q} ข้อ`],
     ['🔥 Combo สูงสุด',`${G.maxCombo}×`],
@@ -971,6 +1078,7 @@ function frame(now) {
 
   switch(G.screen){
     case 'modeSelect':  drawModeSelect(); break;
+    case 'playerSelect':drawPlayerSelect(); break;
     case 'menuSelect':  drawMenuSelect(); break;
     case 'confirm':     drawConfirm();    break;
     case 'play':        drawPlay(now);    break;
@@ -989,7 +1097,7 @@ function frame(now) {
 //  SELECT MODE
 // ════════════════════════════════════════════════════════════
 function selectMode(mode) {
-  G.inputMode=mode; G.screen='menuSelect'; G.lastInteract=performance.now();
+  G.inputMode=mode; G.screen='playerSelect'; G.lastInteract=performance.now();
   if(mode==='camera'){
     vid.style.display='block'; veil.style.display='block';
     startCamera();
@@ -1005,13 +1113,18 @@ async function startCamera() {
   loader.style.display='flex'; loaderTxt.textContent='กำลังเปิดกล้อง...';
   try {
     const stream=await navigator.mediaDevices.getUserMedia({
-      video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},
+      video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30,max:30}},
     });
     vid.srcObject=stream;
     await new Promise(r=>{vid.onloadedmetadata=r;});
     mpCamera=new Camera(vid,{
-      onFrame:async()=>{await mpHands.send({image:vid});},
-      width:1280,height:720,
+      onFrame:async()=>{
+        if(mpBusy) return;
+        mpBusy=true;
+        try { await mpHands.send({image:vid}); }
+        finally { mpBusy=false; }
+      },
+      width:640,height:480,
     });
     mpCamera.start();
     loader.style.display='none';
@@ -1053,7 +1166,39 @@ cvs.addEventListener('pointerdown', e=>{
     else if(inB(rx,ry,nB)){G.quitPopup=false;G.lastInteract=now;}
     return;
   }
-  if(G.customEdit)return; // custom editor handled by anyIn each frame
+  if(G.customEdit){
+    const pw=Math.min(W*.72,380),ph=Math.min(H*.55,360);
+    const px=W/2-pw/2,py=H/2-ph/2;
+    const fields=[
+      {key:'min',x:px+pw*.12,y:py+70,w:pw*.36,h:52},
+      {key:'max',x:px+pw*.55,y:py+70,w:pw*.36,h:52},
+    ];
+    for(const f of fields){
+      if(inB(rx,ry,f)){G.customField=f.key;G.lastInteract=now;return;}
+    }
+    const pad=['7','8','9','4','5','6','1','2','3','0','⌫','✔'];
+    const cols=4,kw=(pw*.88)/cols-6,kh=Math.min(46,(ph*.42)/3);
+    const ksx=px+pw*.06,ksy=py+148;
+    for(let i=0;i<pad.length;i++){
+      const col=i%cols,row=Math.floor(i/cols);
+      const kb={x:ksx+col*(kw+6),y:ksy+row*(kh+6),w:kw,h:kh};
+      if(!inB(rx,ry,kb)) continue;
+      const k=pad[i]; let str=G.customField==='min'?G.customMinStr:G.customMaxStr;
+      if(k==='⌫') str=str.slice(0,-1);
+      else if(k==='✔'){
+        const mn=parseInt(G.customMinStr,10),mx=parseInt(G.customMaxStr,10);
+        if(Number.isFinite(mn)&&Number.isFinite(mx)&&mn>=0&&mx>mn){
+          G.numMin=mn;G.numMax=mx;G.useCustom=true;G.customEdit=false;G.rangePopup=false;
+        }
+        G.lastInteract=now;return;
+      } else if(str.length<4) str+=k;
+      if(G.customField==='min')G.customMinStr=str;else G.customMaxStr=str;
+      G.lastInteract=now;return;
+    }
+    const cancelB={x:W/2-70,y:py+ph-44,w:140,h:36};
+    if(inB(rx,ry,cancelB)){G.customEdit=false;G.lastInteract=now;}
+    return;
+  }
   if(now-G.lastInteract<CD_MS)return;
 
   switch(G.screen){
@@ -1062,6 +1207,11 @@ cvs.addEventListener('pointerdown', e=>{
       const sx=(W-(bw*2+gap))/2,by=H*.36;
       if(inB(rx,ry,{x:sx,y:by,w:bw,h:bh}))selectMode('camera');
       else if(inB(rx,ry,{x:sx+bw+gap,y:by,w:bw,h:bh}))selectMode('touch');
+      break;
+    }
+    case 'playerSelect':{
+      if(inB(rx,ry,{x:16,y:16,w:106,h:40})){G.screen='modeSelect';G.lastInteract=now;break;}
+      for(const b of playerBtns())if(inB(rx,ry,b)){G.playerCount=b.count;G.screen='menuSelect';G.lastInteract=now;break;}
       break;
     }
     case 'menuSelect':{
@@ -1104,13 +1254,15 @@ cvs.addEventListener('pointerdown', e=>{
     }
     case 'play':{
       if(inB(rx,ry,{x:16,y:16,w:88,h:38})){G.quitPopup=true;G.lastInteract=now;break;}
-      if(!G.answered&&G.fb===''){
-        const bxs=boxes();
+      if(!G.answered){
+        const pIdx = G.playerCount===2 && rx>=W/2 ? 1 : 0;
+        const bxs=playerBoxes(pIdx);
+        if(G.players[pIdx]?.answered) break;
         bxs.forEach((b,i)=>{
           if(inB(rx,ry,b)){
             G.lastInteract=now;
-            if(G.qChoices[i]===G.qAns)triggerOK(i,bxs,now);
-            else triggerWrong(now);
+            if(G.qChoices[i]===G.qAns)triggerOK(i,bxs,now,pIdx);
+            else triggerWrong(now,pIdx,i);
           }
         });
       }
@@ -1205,3 +1357,4 @@ Host บน GitHub Pages
 -->
 </body>
 </html>
+
